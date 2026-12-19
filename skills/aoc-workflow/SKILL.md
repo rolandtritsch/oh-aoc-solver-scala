@@ -90,6 +90,23 @@ already true for that part.
   failure clearly (this is a real bug in the solution, not something to
   paper over) and stop — don't keep guessing answers in the same run.
 
+## 3a. Day 25 part 1 acceptance also claims part 2, in the same run
+
+If the part you just accepted in step 3 is `<year>/25/1`, immediately also
+run `aoc-submit`'s `scripts/claim_day25.py --year <year>` (see that skill's
+doc for why this exists — it's not assumed automatic). Record its result
+into `.openhands.state` under `"<year>/25/2"` before committing:
+- exit `0`: `{"status": "accepted", "answer": "auto", "source": "claimed",
+  "verified_at": "<now>"}`.
+- exit `1`: don't add an entry — this means you don't actually hold all 49
+  other stars for that year yet (a real bug: some earlier part for this
+  year is wrong or unaccepted despite what local state says). Report this
+  clearly; it's more serious than a normal wrong-answer case because it
+  implies a false "accepted" entry already exists for a different part.
+
+This still counts as "exactly one part" for step 3's rule — it's a direct,
+automatic consequence of the part you already solved, not separate new work.
+
 ## 4. Stop
 
 Whether this part succeeded, failed, or the site rate-limited you: end the

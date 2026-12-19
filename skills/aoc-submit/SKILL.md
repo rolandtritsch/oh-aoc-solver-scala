@@ -32,3 +32,26 @@ with `--compare-only`.
 Record the outcome in `scala3-aoc/.openhands.state` yourself after this
 returns (see `aoc-workflow`) — this script only touches
 `problems/Day<NN>Answer.txt`, not the state file.
+
+## Day 25 part 2: `scripts/claim_day25.py`
+
+Day 25 has no second puzzle — but its day page shows a real HTML form
+(`<form method="post" action="25/answer">`, hidden `level=2`/`answer=0`,
+e.g. labeled "[Turn It Off and On Again]") that the site itself invites you
+to submit once you hold the other 49 stars for that year. Whether the star
+is actually *granted* by this submission or purely auto-awarded the instant
+you reach 49 is genuinely unverified — a browser click leaves no trace
+either way, so don't assume; submit the same POST the site's own form sends:
+
+```bash
+export AOC_SESSION
+python3 <this-skill's-directory>/scripts/claim_day25.py --year 2018
+```
+
+Confirmed by live testing: a successful response is a year-completion page
+("Congratulations! You've finished every puzzle..."), not the day page's
+ordinary "Both parts of this puzzle are complete" banner — the script checks
+for both. Exit `0` = confirmed; exit `1` = not complete (you're missing a
+star elsewhere that year — a real problem, not a transient failure); exit
+`2` = `AOC_SESSION` unset. Called from `aoc-workflow` immediately after
+`<year>/25/1` is accepted — see that skill for how the result is recorded.
