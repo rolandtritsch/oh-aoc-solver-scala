@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# "terraform apply" equivalent for this repo: pushes agent-profiles/, skills/,
+# automations/, and secrets/ to a live OpenHands instance via its REST API.
+# Idempotent, safe to re-run. Never diffs against live state -- a file
+# deleted here is NOT removed from the instance; delete it there by hand too.
+#
+# Required env vars:
+#   OPENHANDS_FQDN        e.g. openhands.tritsch.org
+#   OPENHANDS_API_KEY     the instance's LOCAL_BACKEND_API_KEY
+# Optional (skipped with a message if unset):
+#   GH_TOKEN              pushed as the 'GH_TOKEN' instance secret
+#   AOC_SESSION           pushed as the 'AOC_SESSION' instance secret
+#
+# Unlike OS.OpenHands.Config's apply.sh, there's no Easy Auth/Entra in front
+# of this instance -- just the IP allowlist + LOCAL_BACKEND_API_KEY, so only
+# one auth header is needed (no X-ZUMO-AUTH dance).
+set -euo pipefail
+
+: "${OPENHANDS_FQDN:?set OPENHANDS_FQDN, e.g. openhands.tritsch.org}"
+: "${OPENHANDS_API_KEY:?set OPENHANDS_API_KEY to the instance LOCAL_BACKEND_API_KEY}"
+
+command -v curl >/dev/null || { echo "curl is required" >&2; exit 1; }
+command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
+
+BASE_URL="https://${OPENHANDS_FQDN}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+api() {
+  local method="$1" path="$2" body="${3:-}"
+  local args=(-sS -X "$method" -H "X-Session-API-Key: ${OPENHANDS_API_KEY}" -H "Content-Type: application/json")
+  [ -n "$body" ] && args+=(-d "$body")
+  local resp status
+  resp="$(curl "${args[@]}" -w $'\n%{http_code}' "${BASE_URL}${path}")"
+  status="${resp##*$'\n'}"
+  body_out="${resp%$'\n'*}"
+  if [ "$status" -ge 300 ]; then
+    echo "error: $method $path -> HTTP $status" >&2
+    echo "$body_out" >&2
+    exit 1
+  fi
+  echo "$body_out"
+}
+
+echo "== Agent profiles =="
+for f in "$REPO_ROOT"/agent-profiles/*.json; do
+  [ -e "$f" ] || { echo "(none)"; break; }
+  name="$(basename "$f" .json)"
+  api POST "/api/agent-profiles/${name}" "$(cat "$f")" >/dev/null
+  echo "applied agent profile: $name"
+done
+
+echo "== Skills =="
+if [ -z "${GH_TOKEN:-}" ]; then
+  echo "(skipped -- set GH_TOKEN to install/update skills from this repo)"
+else
+  REMOTE_URL="https://$(git -C "$REPO_ROOT" config --get remote.origin.url | sed -E 's#^https://##; s#^git@github.com:#github.com/#')"
+  SOURCE_URL="https://${GH_TOKEN}@$(echo "$REMOTE_URL" | sed -E 's#^https://##')"
+  CURRENT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  INSTALLED="$(api GET /api/skills/installed)"
+  for dir in "$REPO_ROOT"/skills/*/; do
+    name="$(basename "$dir")"
+    resolved="$(echo "$INSTALLED" | jq -r --arg n "$name" '.skills[]? | select(.name == $n) | .resolved_ref // empty')"
+    if [ "$resolved" = "$CURRENT_SHA" ]; then
+      echo "up to date: $name"
+      continue
+    fi
+    payload="$(jq -n --arg source "$SOURCE_URL" --arg repo_path "skills/${name}" --arg ref "$(git -C "$REPO_ROOT" branch --show-current)" \
+      '{source: $source, repo_path: $repo_path, ref: $ref, force: true}')"
+    api POST "/api/skills/install" "$payload" >/dev/null
+    echo "installed/updated skill: $name"
+  done
+fi
+
+echo "== Automation =="
+for f in "$REPO_ROOT"/automations/*.json; do
+  [ -e "$f" ] || { echo "(none)"; break; }
+  name="$(jq -r '.name' "$f")"
+  profile_name="$(jq -r '.agent_profile' "$f")"
+  profile_id="$(api GET "/api/agent-profiles/${profile_name}" | jq -r '.id')"
+  payload="$(jq --arg pid "$profile_id" 'del(.agent_profile) + {agent_profile_id: $pid}' "$f")"
+  existing_id="$(api GET "/api/automation/v1?limit=100" | jq -r --arg n "$name" '.automations[]? | select(.name == $n) | .id // empty')"
+  if [ -z "$existing_id" ]; then
+    api POST "/api/automation/v1/preset/prompt" "$payload" >/dev/null
+    echo "created automation: $name"
+  else
+    api PATCH "/api/automation/v1/${existing_id}" "$payload" >/dev/null
+    echo "updated automation: $name"
+  fi
+done
+
+echo "== Secrets =="
+push_secret() {
+  local name="$1" value="$2" description="$3"
+  if [ -z "$value" ]; then
+    echo "(skipped $name -- set its source env var to (re)connect/rotate)"
+    return
+  fi
+  payload="$(jq -n --arg name "$name" --arg value "$value" --arg description "$description" \
+    '{name: $name, value: $value, description: $description}')"
+  api PUT "/api/settings/secrets" "$payload" >/dev/null
+  echo "pushed secret: $name"
+}
+push_secret "GH_TOKEN" "${GH_TOKEN:-}" "Push access to scala3-aoc + read access to oh-aoc-solver-scala, bot identity"
+push_secret "AOC_SESSION" "${AOC_SESSION:-}" "adventofcode.com session cookie for gather/submit"
+
+echo "Done."
