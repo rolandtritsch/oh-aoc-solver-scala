@@ -7,11 +7,20 @@ triggers:
 ---
 
 Only needed when `scala3-aoc/.openhands.state` doesn't exist yet. Run from
-the root of the `scala3-aoc` checkout, with `AOC_SESSION` set:
+the root of the `scala3-aoc` checkout:
 
 ```bash
+export AOC_SESSION   # exports the already-set shell variable; see aoc-workflow's note on why this matters
 python3 <this-skill's-directory>/scripts/build_state.py
 ```
+
+**Verify the output is non-trivial.** If `scala3-aoc` already has solved
+years, `wrote .openhands.state: 0 accepted parts recorded` is a red flag,
+not a clean slate — it almost always means `AOC_SESSION` wasn't actually
+exported into this process's environment (a plain unexported shell
+variable is invisible to `python3`, even though `echo "$AOC_SESSION"` would
+show it). Check with `python3 -c "import os; print(bool(os.environ.get('AOC_SESSION')))"`
+before trusting a near-zero result.
 
 This walks every year/day/part from 2015 to 2025 and, for each:
 - checks `<year>/problems/Day<NN>Answer.txt` for an already-cached confirmed

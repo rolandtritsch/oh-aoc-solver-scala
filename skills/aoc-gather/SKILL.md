@@ -9,12 +9,15 @@ triggers:
 Fetches official material only — never read or search for another author's
 solution, editorial, or walkthrough for this puzzle.
 
-Run from the root of the `scala3-aoc` checkout, with `AOC_SESSION` set in the
-environment (it's injected as a profile secret; don't ask the user for it).
+Run from the root of the `scala3-aoc` checkout. `AOC_SESSION` is injected as
+a profile secret (don't ask the user for it) but **only as an unexported
+shell variable** — `export AOC_SESSION` first, or a child process like
+`python3` won't see it even though `echo "$AOC_SESSION"` would.
 `invoke_skill`'s response includes this skill's on-disk directory — use that
 path to locate `scripts/fetch.py`:
 
 ```bash
+export AOC_SESSION
 python3 <this-skill's-directory>/scripts/fetch.py --year 2018 --day 22
 ```
 

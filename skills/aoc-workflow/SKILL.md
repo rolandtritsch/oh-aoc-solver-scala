@@ -29,11 +29,17 @@ git fetch origin && git reset --hard origin/main
 git config user.name "OpenHands AoC Solver"
 git config user.email "openhands-aoc-solver@users.noreply.github.com"
 git config credential.https://github.com.helper '!gh auth git-credential'
+export GH_TOKEN AOC_SESSION
 ```
 
-`GH_TOKEN` is already in the environment (injected as a profile secret) —
-`gh auth git-credential` picks it up automatically; you don't need to run
-`gh auth login`.
+`GH_TOKEN` and `AOC_SESSION` are injected as profile secrets, but **only as
+shell variables, not exported** — `echo "$AOC_SESSION"` sees it, but a child
+process like `python3 script.py` does not unless you `export` it first. The
+`export GH_TOKEN AOC_SESSION` above (exporting already-set variables,
+no `=value` needed) fixes this for the rest of the run, as long as every
+subsequent command runs in the **same** terminal session (don't `reset` the
+terminal mid-run). `gh auth git-credential` then picks up `GH_TOKEN`
+automatically — you don't need to run `gh auth login`.
 
 ## 1. Build state if missing
 

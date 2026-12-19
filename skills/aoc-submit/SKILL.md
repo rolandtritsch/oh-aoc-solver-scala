@@ -6,11 +6,14 @@ triggers:
   - submit answer
 ---
 
-Run from the root of the `scala3-aoc` checkout, with `AOC_SESSION` set in the
-environment. Use the skill directory from `invoke_skill`'s response to locate
-`scripts/submit.py`:
+Run from the root of the `scala3-aoc` checkout. `AOC_SESSION` is only needed
+for an actual submission (not for the compare-against-cache path) — `export
+AOC_SESSION` first if you haven't already this run; it's injected as an
+unexported shell variable, invisible to `python3` otherwise. Use the skill
+directory from `invoke_skill`'s response to locate `scripts/submit.py`:
 
 ```bash
+export AOC_SESSION
 python3 <this-skill's-directory>/scripts/submit.py --year 2018 --day 22 --part 1 --answer 42
 ```
 
