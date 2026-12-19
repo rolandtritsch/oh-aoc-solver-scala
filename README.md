@@ -1,17 +1,19 @@
 # oh-aoc-solver-scala
 
-A git-tracked configuration repo for a single OpenHands "agent profile" (the
+A git-tracked configuration repo for an OpenHands "agent profile" (the
 `aoc-solver`) that solves [Advent of Code][] puzzles in Scala inside the
-[scala3-aoc][] repository, one part at a time, on a schedule. Pushed to the
-live `openhands.tritsch.org` instance via its REST API with
-`scripts/apply.sh` — this repo contains no application code or
-infrastructure of its own. See [CLAUDE.md][] for how the pieces fit together
-and how to change them.
+[scala3-aoc][] repository. Several conversations of this profile run
+concurrently, each claiming one part at a time via a git-branch
+compare-and-swap protocol (no external lock service) — see [CLAUDE.md][]'s
+"parallel claim protocol" section for exactly how. Pushed to the live
+`openhands.tritsch.org` instance via its REST API with `scripts/apply.sh` —
+this repo contains no application code or infrastructure of its own.
 
 Mirrors the shape of [OS.OpenHands.Config][] (a sibling instance's config
-repo) and borrows state-management lessons from the earlier, more elaborate
-4-agent [pcc-aoc-solver-scala][] effort — but deliberately simpler: one
-agent, no concurrency, a lot of small skills instead of many agent roles.
+repo) and borrows both the state-management and parallel-branch lessons from
+the earlier, more elaborate 4-agent [pcc-aoc-solver-scala][] effort — kept
+deliberately simpler here: one agent profile, a small handful of skills, and
+git itself as the only coordination mechanism between concurrent runs.
 
 [Advent of Code]: https://adventofcode.com
 [scala3-aoc]: ../scala3-aoc
@@ -50,8 +52,10 @@ does **not** remove it from the live instance).
 Before the schedule takes over, build `scala3-aoc/.openhands.state` once by
 asking the `aoc-solver` profile (via a manual conversation, or by
 dispatching the `aoc-solver-daily` automation once by hand) to run the
-`aoc-build-state` skill. After that, the automation (`0 */6 * * *` UTC, see
-`automations/aoc-solver-daily.json`) picks up and solves one part per tick.
+`aoc-build-state` skill. After that, the automation (`*/5 * * * *` UTC, see
+`automations/aoc-solver-daily.json`) picks up — each tick claims and solves
+one part, with up to `AUTOMATION_MAX_CONCURRENT_RUNS` ticks (see
+`pulumi-openhands/src/compute.py`) in flight at once.
 
 ## Logs / observability
 

@@ -1,9 +1,9 @@
 {
   "name": "aoc-solver-daily",
-  "description": "Solves one Advent of Code day/part per tick, sequentially, 2015-2025.",
+  "description": "Solves Advent of Code 2015-2025, one claimed part per run, up to AUTOMATION_MAX_CONCURRENT_RUNS in parallel via a git-branch claim protocol.",
   "agent_profile": "aoc-solver",
-  "prompt": "Follow the aoc-workflow skill against the scala3-aoc repository. Solve exactly one part this run. If every year/day/part from 2015-2025 is already accepted, say so and finish without doing anything.",
-  "trigger": { "type": "cron", "schedule": "0,30 * * * *", "timezone": "UTC" },
+  "prompt": "Follow the aoc-workflow skill against the scala3-aoc repository. Claim and handle exactly one unit of work this run (a fresh part, a stale-claim reclaim, or finishing a stranded integration), then stop. If claim_next_part.py reports NOTHING_AVAILABLE, say so and finish successfully without doing anything -- that means every remaining part this phase is already claimed by another concurrently running conversation, which is expected, not a failure. If it reports DONE, say so and finish -- every year/day/part from 2015-2025 is already accepted.",
+  "trigger": { "type": "cron", "schedule": "*/5 * * * *", "timezone": "UTC" },
   "timeout": 1800,
   "visibility": "organization",
   "tags": []

@@ -11,7 +11,11 @@ oh-aoc-solver-scala/
 │   ├── aoc-solver.json        # OpenHandsAgentProfile body, applied via POST /api/agent-profiles/{name}
 │   └── aoc-solver.md          # persona prose source -- the JSON's persona field is distilled from this
 ├── skills/
-│   ├── aoc-workflow/          # top-level orchestration: "do exactly one part, then stop"
+│   ├── aoc-workflow/          # top-level orchestration: claim -> gather/solve/submit -> integrate, then stop
+│   │   └── scripts/
+│   │       ├── aoc_claims.py         # shared helpers: phase detection, state upsert, git wrappers
+│   │       ├── claim_next_part.py    # claims one unit of work via git-branch compare-and-swap
+│   │       └── integrate_part.py     # the one serialized merge+state-upsert chokepoint
 │   ├── aoc-build-state/       # full 2015-2025 reconciliation scan, run once (or after state loss)
 │   ├── aoc-gather/            # fetch statement + input + (if accepted) confirmed answer
 │   ├── aoc-solve/             # from-first-principles Scala implementation
@@ -20,8 +24,10 @@ oh-aoc-solver-scala/
 │   └── aoc-solver-daily.json  # cron trigger; apply.sh creates it if missing, else updates
 ├── secrets/
 │   └── aoc-solver.md          # docs only -- GH_TOKEN / AOC_SESSION purpose/rotation, no values
-└── scripts/
-    └── apply.sh                # pushes everything above to the live instance via its REST API
+├── scripts/
+│   └── apply.sh                # pushes everything above to the live instance via its REST API
+└── tests/
+    └── test_claim_protocol.py  # credential-free race/reclaim/integration checks against a scratch repo
 ```
 
 ## Why this instance's schema differs from OS.OpenHands.Config's
@@ -57,10 +63,15 @@ this doc if the instance has been upgraded since — same warning
 - Persona/behavior: edit `agent-profiles/aoc-solver.md` first (the
   human-readable source), then hand-distill the change into
   `agent-profiles/aoc-solver.json`'s `persona` field.
-- Orchestration logic (what counts as "one unit of work", error handling,
-  commit/push timing): `skills/aoc-workflow/SKILL.md` and its
-  `scripts/next_unsolved.py`.
-- State rebuild logic: `skills/aoc-build-state/scripts/build_state.py`.
+- Claim/integration protocol (phase detection, claiming, staleness,
+  merging): `skills/aoc-workflow/scripts/aoc_claims.py`,
+  `claim_next_part.py`, `integrate_part.py`, and `skills/aoc-workflow/
+  SKILL.md`'s steps 2 and 5. Run `tests/test_claim_protocol.py` after
+  touching any of these — it exercises the race/reclaim/integration logic
+  locally against a disposable bare repo, no AoC/GitHub credentials needed.
+- State rebuild logic: `skills/aoc-build-state/scripts/build_state.py`
+  (unaffected by parallelization — still a full-reconciliation scan, used
+  only once or after state loss).
 - AoC HTTP calls: `skills/aoc-gather/scripts/fetch.py` (statement + input +
   confirmed-answer caching) and `skills/aoc-submit/scripts/submit.py`
   (submit-or-compare). Both are stdlib-only Python (no `requests`/`bs4`
@@ -69,11 +80,49 @@ this doc if the instance has been upgraded since — same warning
   clients to identify themselves.
 - Scala conventions the solver must follow live in `scala3-aoc/AGENTS.md`
   itself (auto-loaded as a project skill by OpenHands) — don't duplicate
-  them here; `skills/aoc-solve/SKILL.md` just points at it.
-- Schedule/cadence: `automations/aoc-solver-daily.json`'s `trigger.schedule`
-  (cron) — `AUTOMATION_MAX_CONCURRENT_RUNS=1` is set on the shared instance
-  (`pulumi-openhands/src/compute.py`), which is what prevents overlapping
-  runs regardless of cadence.
+  them here; `skills/aoc-solve/SKILL.md` just points at it. This now
+  includes the `Main.scala` ordered-insertion convention that keeps
+  concurrent integrations from conflicting.
+- Schedule/cadence/concurrency: `automations/aoc-solver-daily.json`'s
+  `trigger.schedule` (cron, currently every 5 minutes) and
+  `AUTOMATION_MAX_CONCURRENT_RUNS` on the shared instance
+  (`pulumi-openhands/src/compute.py`, currently 4) — this is what actually
+  bounds how many `aoc-workflow` runs can be in flight at once; the git
+  claim protocol below is what keeps them from duplicating or corrupting
+  each other's work at any concurrency level.
+
+## The parallel claim protocol
+
+There is no external lock service (no database, no Redis) — git's atomic
+ref creation is the coordination primitive, reusing the branch-per-unit-of-
+work pattern already visible in this repo's git history from an earlier
+parallel effort.
+
+- **Claiming**: a part's lock is a branch `aoc/claim/<year>/<day2digit>/
+  <part>`. To claim it, push an empty, timestamped marker commit to that
+  branch name with no existing remote ref — the push is atomic; losing the
+  race means the ref already exists, so try the next candidate.
+- **Phases, one year at a time**: `part1-sweep` (all 25 days) → `part2-sweep`
+  (days 1-24) → `day25-claim` (the 50th-star POST) → next year. A year's
+  phase is derived purely from what's `accepted` in `origin/main` — the next
+  year never starts until this one's `<year>/25/2` key is present, so there
+  is no separate "advance to next year" bookkeeping to get out of sync.
+- **Staleness**: a claim branch untouched for more than 45 minutes (1.5x the
+  run timeout) is reclaimable via `--force-with-lease`, which only succeeds
+  if the branch truly hasn't moved — a worker that's just slow, not dead,
+  safely keeps its claim.
+- **`.openhands.state` is only ever written by `integrate_part.py`**,
+  against the freshest `origin/main`, never on a claim branch. This is what
+  keeps concurrent parts from ever corrupting each other's state entries —
+  there is nothing to merge-conflict on that file because nothing else ever
+  touches it.
+- **Crash recovery**: after a successful submission, the worker commits a
+  `submitted: <year>/<day>/<part> accepted answer=<value> source=<value>`
+  marker on its own claim branch *before* attempting to merge. Every run's
+  first action is scanning remote claim branches for an unmerged
+  `submitted:` marker and finishing that integration before claiming
+  anything new — this is how a crash between "submitted" and "merged" gets
+  picked up by a later run instead of silently losing the work.
 
 ## The `.openhands.state` schema
 
@@ -102,9 +151,9 @@ out as the one part of that design worth keeping even for a single
 sequential agent: never trust a cached "in progress" cursor, recompute from
 the repository (and, lazily, the live site) every time. Key format is
 `"<year>/<zero-padded day>/<part>"`. **Day 25 has no second puzzle** on
-adventofcode.com — `build_state.py` and `next_unsolved.py` both skip it from
-the normal solve iteration (`parts = (1,) if day == 25 else (1, 2)`); keep
-that special case if you touch either script.
+adventofcode.com — `build_state.py` and `aoc_claims.py`'s `detect_phase`
+both treat it specially (no day-25 entry in `part2-sweep`; it's its own
+`day25-claim` phase instead); keep that special case if you touch either.
 
 The site does **not** auto-grant the 50th star once you hold the other 49 —
 confirmed by the user. This project's first guess (zero action needed) was
@@ -113,12 +162,20 @@ wrong. The day page shows a real form (`action="25/answer"`,
 submits exactly that via `aoc-submit/scripts/claim_day25.py` right after
 `<year>/25/1` is accepted, and records the result as `"<year>/25/2"` in
 state — treat that key's presence as the actual evidence the year is fully
-done, not an assumption from day 25 part 1 alone.
+done, not an assumption from day 25 part 1 alone. Under parallel execution
+this claim is its own `day25-claim` phase (see above), only offered once
+every other part of the year is accepted — never assumed automatic from
+day 25 part 1 finishing, since under concurrency it may finish well before
+the other 24 days' part 2s do.
 
 ## Verifying changes
 
 - `bash -n scripts/apply.sh` and `python3 -m py_compile skills/*/scripts/*.py`
   after any edit — no CI runs these for you.
+- `python3 tests/test_claim_protocol.py` after touching anything under
+  `skills/aoc-workflow/scripts/` — exercises the claim race, stale reclaim,
+  day-25 gating, and integration merge/state-upsert against a disposable
+  local bare repo. No network, no `AOC_SESSION`/`GH_TOKEN` needed.
 - Dry-run `aoc-build-state`'s script locally against a real `scala3-aoc`
   checkout before trusting it against the live instance:
   ```bash

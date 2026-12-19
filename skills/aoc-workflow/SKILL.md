@@ -1,6 +1,6 @@
 ---
 name: aoc-workflow
-description: Top-level entry point for the AoC solver. Do exactly one year/day/part, then stop. Invoked by the aoc-solver-daily automation and by manual runs.
+description: Top-level entry point for the AoC solver. Do exactly one unit of work (a claim, an integration, or a part), then stop. Invoked by the aoc-solver-daily automation and by manual runs. Safe to run several concurrently.
 triggers:
   - aoc-workflow
   - solve next day
@@ -8,19 +8,17 @@ triggers:
 ---
 
 This is the only skill the automation prompt names directly; it coordinates
-`aoc-build-state`, `aoc-gather`, `aoc-solve`, and `aoc-submit`. **Do exactly
-one part this run, then stop** — never loop across multiple parts in the
-same invocation, even if one finishes quickly.
+`aoc-build-state`, `claim_next_part.py`, `aoc-gather`, `aoc-solve`,
+`aoc-submit`, and `integrate_part.py`. **Several runs of this skill now
+execute concurrently** (up to `AUTOMATION_MAX_CONCURRENT_RUNS`, currently 4,
+on a `*/5 * * * *` cadence) — there is no external lock service; git branch
+creation is the coordination primitive. **Do exactly one unit of work this
+run, then stop** — never loop across multiple parts in the same invocation.
 
 ## 0. Set up the workspace (every run)
 
-Each automation run gets its own fresh `$AUTOMATION_WORKSPACE_BASE`
-(`/home/openhands/.openhands/workspaces/automation-runs/<run_id>/`) — not a
-directory shared across runs, so `scala3-aoc/` never already exists here.
-(`$HOME`, i.e. `/home/openhands`, is the persistent EFS-backed path, so `sbt`
-and Coursier's own caches under `$HOME/.sbt`/`$HOME/.cache/coursier` DO
-survive across runs even though the git checkout doesn't — only the
-checkout itself is always fresh.) Clone and configure it every time:
+Same as before — fresh clone, reset to `origin/main`, bot git identity,
+credential helper, export the injected secrets:
 
 ```bash
 cd "$AUTOMATION_WORKSPACE_BASE"   # falls back to the current working dir if unset
@@ -35,81 +33,127 @@ git config credential.https://github.com.helper '!gh auth git-credential'
 export GH_TOKEN AOC_SESSION
 ```
 
-`GH_TOKEN` and `AOC_SESSION` are injected as profile secrets, but **only as
-shell variables, not exported** — `echo "$AOC_SESSION"` sees it, but a child
-process like `python3 script.py` does not unless you `export` it first. The
-`export GH_TOKEN AOC_SESSION` above (exporting already-set variables,
-no `=value` needed) fixes this for the rest of the run, as long as every
-subsequent command runs in the **same** terminal session (don't `reset` the
-terminal mid-run). `gh auth git-credential` then picks up `GH_TOKEN`
-automatically — you don't need to run `gh auth login`.
-
 ## 1. Build state if missing
 
 ```bash
 test -f .openhands.state || echo "need aoc-build-state"
 ```
 
-If it's missing, invoke the `aoc-build-state` skill now, commit the result,
-then continue to step 2 in the **same** run (building state isn't "the one
-unit of work" by itself — it's a prerequisite).
+If missing, invoke `aoc-build-state`, commit the result, then continue to
+step 2 in the **same** run (not "the one unit of work" by itself).
 
-## 2. Find the next unsolved part
+## 2. Claim a unit of work
 
 ```bash
-python3 <aoc-workflow skill directory>/scripts/next_unsolved.py
+python3 <aoc-workflow skill directory>/scripts/claim_next_part.py
 ```
 
-If it prints `DONE`, say so and stop — every part 2015-2025 is accepted,
-there's nothing to do.
+This does three things in order, entirely via git (no new infrastructure):
+recovers a previously-finished-but-unmerged part if one exists, otherwise
+detects the current phase (`part1-sweep` → `part2-sweep` → `day25-claim`,
+one year at a time — the next year never starts until this year's
+`<year>/25/2` is accepted) and attempts to claim one part from it by pushing
+an empty-commit marker to a never-before-seen branch name
+(`aoc/claim/<year>/<day>/<part>`) — git's atomic ref-creation means only one
+concurrent run can ever win that push for a given part. A claim branch
+untouched for more than 45 minutes is treated as abandoned (a crashed or
+timed-out run) and safely reclaimed via `--force-with-lease`.
 
-Otherwise it prints the `year`, `day`, `part`, and which of
-`problem_exists`/`input_exists`/`code_exists`/`confirmed_answer_cached` are
-already true for that part.
+Read its output:
 
-## 3. Do exactly that one part
+- `DONE` — every part 2015-2025 is accepted. Say so and stop.
+- `NOTHING_AVAILABLE year=... phase=...` — the current phase has work left,
+  but every remaining part is already claimed by another in-flight run.
+  **This is a normal, successful outcome, not a failure** — say so and stop;
+  don't retry within this run.
+- `RECOVER_BRANCH=<branch>` — a previous run finished gathering/solving/
+  submitting this part but crashed or lost its connection before merging it
+  into `main`. Skip straight to step 5 (integration) for that branch; don't
+  claim anything new this run.
+- `year=... day=... part=... branch=... kind=normal_part|day25_claim` plus
+  (for `normal_part`) `problem_exists=...`/`input_exists=...`/
+  `code_exists=...`/`confirmed_answer_cached=...` — you've claimed this part.
+  `git checkout <branch>` and continue to step 3 (`normal_part`) or step 4
+  (`day25_claim`).
+
+## 3. Normal part: gather, solve, submit
+
+On the checked-out claim branch (never `main` directly):
 
 - If `problem_exists` or `input_exists` is `False`: invoke `aoc-gather` for
   that year/day first.
-- If `code_exists` is `False` (or `part == 2` and part 1's code exists but
-  part 2's doesn't): invoke `aoc-solve` for that year/day/part.
-- Invoke `aoc-submit` for that year/day/part with the answer your solution
-  computed (run the `Main` app or the test that prints it — don't hand-type a
-  number you haven't actually computed this run).
-- If `aoc-submit` exits `2` (rate-limited): stop immediately, don't retry,
-  don't mark anything accepted, just report the rate limit and end the run.
-  The next scheduled tick will pick this same part back up.
-- If `aoc-submit` exits `0` (accepted or matched): update
-  `.openhands.state` — add `"<year>/<day>/<part>": {"status": "accepted",
-  "answer": "<value>", "source": "submitted"|"compared", "verified_at":
-  "<now, ISO8601>"}` to its `parts` object, bump `updated_at`, commit
-  everything (state file, any new `problems/`/`inputs/` files, the Scala
-  solution) with one descriptive commit, and `git push`.
-- If `aoc-submit` exits `1` (wrong answer, or a mismatch in compare-only
-  mode): do **not** update state as accepted, do **not** push. Report the
-  failure clearly (this is a real bug in the solution, not something to
-  paper over) and stop — don't keep guessing answers in the same run.
+- If `code_exists` is `False`: invoke `aoc-solve` for that year/day/part.
+  Follow `scala3-aoc/AGENTS.md`'s Main.scala ordered-insertion convention —
+  insert this day's wiring block immediately after the nearest
+  lower-numbered day already present, never at a contended "end of file."
+  Commit the solution to this branch (not `main`).
+- Invoke `aoc-submit` with the answer your solution actually computed this
+  run (don't hand-type a cached number).
+- `aoc-submit` exit `2` (rate-limited): stop immediately, don't push
+  anything, report the rate limit. Leave the claim branch in place — a
+  later run will either retry it once it's stale, or you'll pick it back up
+  if you run again soon.
+- `aoc-submit` exit `1` (wrong answer): this part failed. Delete the claim
+  branch (don't merge) so it's clean for a future retry:
+  ```bash
+  git checkout main
+  git push origin --delete <branch>
+  git branch -D <branch>
+  ```
+  Report the failure clearly — it's a real bug in the solution, not
+  something to paper over.
+- `aoc-submit` exit `0` (accepted or matched): commit a marker — this is
+  the durable breadcrumb that lets a *later* run recognize "done solving,
+  just needs merging" if this run dies before step 5:
+  ```bash
+  git commit --allow-empty -m "submitted: <year>/<day2digit>/<part> accepted answer=<value> source=submitted"
+  git push origin <branch>
+  ```
+  (`source=compared` instead of `submitted` if `aoc-submit` matched an
+  already-cached confirmed answer rather than POSTing.) Continue to step 5.
 
-## 3a. Day 25 part 1 acceptance also claims part 2, in the same run
+## 4. Day 25 claim
 
-If the part you just accepted in step 3 is `<year>/25/1`, immediately also
-run `aoc-submit`'s `scripts/claim_day25.py --year <year>` (see that skill's
-doc for why this exists — it's not assumed automatic). Record its result
-into `.openhands.state` under `"<year>/25/2"` before committing:
-- exit `0`: `{"status": "accepted", "answer": "auto", "source": "claimed",
-  "verified_at": "<now>"}`.
-- exit `1`: don't add an entry — this means you don't actually hold all 49
-  other stars for that year yet (a real bug: some earlier part for this
-  year is wrong or unaccepted despite what local state says). Report this
-  clearly; it's more serious than a normal wrong-answer case because it
-  implies a false "accepted" entry already exists for a different part.
+If `claim_next_part.py` reported `kind=day25_claim`, this phase is only ever
+reached once every other part of the year is already accepted in `main` —
+run `aoc-submit`'s `claim_day25.py --year <year>` directly on the claimed
+branch (no gather/solve needed):
 
-This still counts as "exactly one part" for step 3's rule — it's a direct,
-automatic consequence of the part you already solved, not separate new work.
+- exit `0`: commit the submitted marker with a synthetic answer, matching
+  step 3's format: `submitted: <year>/25/2 accepted answer=auto source=claimed`.
+  Push the branch, continue to step 5.
+- exit `1`: don't commit a marker. Re-fetch `origin/main` and re-check
+  whether every `<year>/*` part really is accepted — if something is
+  genuinely still missing, report it clearly (another run's integration may
+  simply not have landed yet; in that case just delete this claim branch
+  and let a later run retry once the real gap is closed). If everything
+  *does* now show accepted, retry `claim_day25.py` once immediately rather
+  than treating it as a bug.
 
-## 4. Stop
+## 5. Integrate
 
-Whether this part succeeded, failed, or the site rate-limited you: end the
-run after handling exactly one part. The next invocation re-reads
-`.openhands.state` and the repository from scratch — nothing here depends on
-this conversation's memory.
+```bash
+python3 <aoc-workflow skill directory>/scripts/integrate_part.py --branch <branch>
+```
+
+Fetches the latest `main`, merges the branch in (`--no-ff`), upserts
+exactly one key into `.openhands.state` from the branch's submitted marker,
+and pushes — retrying with backoff if another run's integration landed
+first. `.openhands.state` is **never** edited on a claim branch, only here,
+against the freshest possible `main` — this is what keeps concurrent
+integrations from ever corrupting each other's entries.
+
+- exit `0`: done, branch deleted. Stop.
+- exit `1`: a real merge conflict (not a push race) — most likely two days'
+  `Main.scala` edits landed in a way the ordered-insertion convention didn't
+  fully prevent. Report it clearly; the branch is left intact for manual or
+  future-run resolution. Stop.
+- exit `2`: push kept losing the race after all retries. Branch is left
+  intact — a later run's step 2 recovery scan will find and finish it. Stop.
+
+## 6. Stop
+
+Whether this run claimed new work, recovered a stranded integration, or
+found nothing available: end after handling exactly one unit of work. The
+next invocation re-reads `origin/main` and any live claim branches from
+scratch — nothing here depends on this conversation's memory.
