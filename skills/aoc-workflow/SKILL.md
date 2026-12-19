@@ -14,10 +14,13 @@ same invocation, even if one finishes quickly.
 
 ## 0. Set up the workspace (every run)
 
-The checkout lives under the automation's persistent workspace directory, not
-a fresh clone each time. If `scala3-aoc/` doesn't exist there yet, clone it;
-otherwise treat the existing checkout as a resumable cache, not authority —
-always sync it to a clean baseline before doing anything else:
+Each automation run gets its own fresh `$AUTOMATION_WORKSPACE_BASE`
+(`/home/openhands/.openhands/workspaces/automation-runs/<run_id>/`) — not a
+directory shared across runs, so `scala3-aoc/` never already exists here.
+(`$HOME`, i.e. `/home/openhands`, is the persistent EFS-backed path, so `sbt`
+and Coursier's own caches under `$HOME/.sbt`/`$HOME/.cache/coursier` DO
+survive across runs even though the git checkout doesn't — only the
+checkout itself is always fresh.) Clone and configure it every time:
 
 ```bash
 cd "$AUTOMATION_WORKSPACE_BASE"   # falls back to the current working dir if unset
