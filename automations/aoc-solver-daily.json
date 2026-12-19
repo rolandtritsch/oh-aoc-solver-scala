@@ -3,7 +3,7 @@
   "description": "Solves one Advent of Code day/part per tick, sequentially, 2015-2025.",
   "agent_profile": "aoc-solver",
   "prompt": "Follow the aoc-workflow skill against the scala3-aoc repository. Solve exactly one part this run. If every year/day/part from 2015-2025 is already accepted, say so and finish without doing anything.",
-  "trigger": { "type": "cron", "schedule": "0 * * * *", "timezone": "UTC" },
+  "trigger": { "type": "cron", "schedule": "0,30 * * * *", "timezone": "UTC" },
   "timeout": 1800,
   "visibility": "organization",
   "tags": []
