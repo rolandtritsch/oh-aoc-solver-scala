@@ -76,11 +76,13 @@ for f in "$REPO_ROOT"/automations/*.json; do
   [ -e "$f" ] || { echo "(none)"; break; }
   name="$(jq -r '.name' "$f")"
   profile_name="$(jq -r '.agent_profile' "$f")"
-  profile_id="$(api GET "/api/agent-profiles/${profile_name}" | jq -r '.id')"
+  profile_id="$(api GET "/api/agent-profiles/${profile_name}" | jq -r '.profile.id')"
   payload="$(jq --arg pid "$profile_id" 'del(.agent_profile) + {agent_profile_id: $pid}' "$f")"
   existing_id="$(api GET "/api/automation/v1?limit=100" | jq -r --arg n "$name" '.automations[]? | select(.name == $n) | .id // empty')"
   if [ -z "$existing_id" ]; then
-    api POST "/api/automation/v1/preset/prompt" "$payload" >/dev/null
+    # CreatePromptAutomationRequest doesn't accept 'tags' (UpdateAutomationRequest does).
+    create_payload="$(echo "$payload" | jq 'del(.tags)')"
+    api POST "/api/automation/v1/preset/prompt" "$create_payload" >/dev/null
     echo "created automation: $name"
   else
     api PATCH "/api/automation/v1/${existing_id}" "$payload" >/dev/null
