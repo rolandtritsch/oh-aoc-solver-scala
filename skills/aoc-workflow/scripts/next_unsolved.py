@@ -26,8 +26,9 @@ def main():
 
     for year in YEARS:
         for day in DAYS:
-            # Day 25 has no real part 2 -- it's auto-granted once you hold
-            # 49 other stars, not a submittable puzzle.
+            # Day 25 has no real part 2 -- claiming it is aoc-workflow's job
+            # (via aoc-submit's claim_day25.py) right after part 1 is
+            # accepted, not part of the normal gather/solve/submit loop.
             parts = (1,) if day == 25 else (1, 2)
             for part in parts:
                 key = f"{year}/{day:02d}/{part}"

@@ -106,15 +106,14 @@ adventofcode.com — `build_state.py` and `next_unsolved.py` both skip it from
 the normal solve iteration (`parts = (1,) if day == 25 else (1, 2)`); keep
 that special case if you touch either script.
 
-Don't assume the site auto-grants the 50th star with zero action required,
-though — that was this project's first guess and it turned out to be
-unverified (manually confirmed by the user intervening before we could
-observe it happening on its own). The day page shows a real form
-(`action="25/answer"`, `level=2`/`answer=0`) inviting an explicit POST, so
-`aoc-workflow` submits exactly that via `aoc-submit/scripts/claim_day25.py`
-right after `<year>/25/1` is accepted, and records the result as
-`"<year>/25/2"` in state — treat that key's presence as the actual evidence
-the year is fully done, not an assumption from day 25 part 1 alone.
+The site does **not** auto-grant the 50th star once you hold the other 49 —
+confirmed by the user. This project's first guess (zero action needed) was
+wrong. The day page shows a real form (`action="25/answer"`,
+`level=2`/`answer=0`) that must actually be submitted, so `aoc-workflow`
+submits exactly that via `aoc-submit/scripts/claim_day25.py` right after
+`<year>/25/1` is accepted, and records the result as `"<year>/25/2"` in
+state — treat that key's presence as the actual evidence the year is fully
+done, not an assumption from day 25 part 1 alone.
 
 ## Verifying changes
 

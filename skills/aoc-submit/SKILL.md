@@ -38,10 +38,9 @@ returns (see `aoc-workflow`) — this script only touches
 Day 25 has no second puzzle — but its day page shows a real HTML form
 (`<form method="post" action="25/answer">`, hidden `level=2`/`answer=0`,
 e.g. labeled "[Turn It Off and On Again]") that the site itself invites you
-to submit once you hold the other 49 stars for that year. Whether the star
-is actually *granted* by this submission or purely auto-awarded the instant
-you reach 49 is genuinely unverified — a browser click leaves no trace
-either way, so don't assume; submit the same POST the site's own form sends:
+to submit once you hold the other 49 stars for that year. **This submission
+is required** — confirmed by the user: the 50th star does not auto-grant
+once you hold the other 49, you must actually submit this form:
 
 ```bash
 export AOC_SESSION

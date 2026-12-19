@@ -4,10 +4,9 @@
 Day 25 has no real second puzzle -- the site's own day page shows a form
 (`<form method="post" action="25/answer">` with hidden `level=2`/`answer=0`,
 labeled e.g. "[Turn It Off and On Again]") inviting you to submit it once
-you hold the other 49 stars. Whether this is strictly required or the star
-is auto-granted is genuinely unverified (git history can't prove it either
-way -- a browser click leaves no code trace), so this submits the exact
-same POST the site's own form sends, rather than assuming either way.
+you hold the other 49 stars. Confirmed required, not just offered: the
+49th star does not auto-grant the 50th on its own -- this POST is what
+actually claims it.
 
 Usage: python3 claim_day25.py --year 2018
 Run from the root of the scala3-aoc checkout. Requires AOC_SESSION exported.
