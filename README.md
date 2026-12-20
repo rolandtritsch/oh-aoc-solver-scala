@@ -101,6 +101,33 @@ This pushes, in order: the `aoc-solver` agent profile, all 5 skills
 re-run — it only ever creates/updates, never deletes (deleting a file here
 does **not** remove it from the live instance).
 
+### Troubleshooting: `apply.sh` hangs or every call times out
+
+The instance has no app-level login — access is gated purely by an ALB
+security-group IP allowlist (`pulumi-openhands`'s `allowed_cidrs` config).
+If your current egress IP isn't on that list, every `curl`/API call in
+`apply.sh` just hangs until it times out; there's no helpful error message,
+it looks identical to the instance being down. Fix it from
+`pulumi-openhands`:
+
+```bash
+cd ../pulumi-openhands
+curl -s https://ifconfig.me                           # your current public IP
+pulumi stack select rolandtritsch/openhands/openhands  # once per checkout
+pulumi config get allowed_cidrs
+pulumi config set --path allowed_cidrs[<next index>] "<your-ip>/32"
+AWS_PROFILE=roland pulumi preview   # should show only `~ aws:ec2:SecurityGroup openhands-alb-sg [diff: ~ingress]`
+AWS_PROFILE=roland make up
+curl -sf https://openhands.tritsch.org/health          # confirms you're through
+```
+
+This only updates a security-group rule — it takes effect in seconds, no
+ECS task replacement needed (unlike an `image_tag` change). Append your IP
+rather than replacing the list; the existing entries are other people's (or
+your own other networks') access and removing them locks them out. Leaving
+an added IP in `allowed_cidrs` afterward is a judgement call, not a
+required cleanup step — ask before removing one you didn't add yourself.
+
 ## First run
 
 Before the schedule takes over, build `scala3-aoc/.openhands.state` once by
