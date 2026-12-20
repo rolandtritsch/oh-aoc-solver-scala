@@ -106,7 +106,7 @@ does **not** remove it from the live instance).
 Before the schedule takes over, build `scala3-aoc/.openhands.state` once by
 asking the `aoc-solver` profile (via a manual conversation, or by
 dispatching the `aoc-solver-daily` automation once by hand) to run the
-`aoc-build-state` skill. After that, the automation (`*/5 * * * *` UTC, see
+`aoc-build-state` skill. After that, the automation (`*/15 * * * *` UTC, see
 `automations/aoc-solver-daily.json`) picks up — each tick claims and solves
 one part, with up to `AUTOMATION_MAX_CONCURRENT_RUNS` ticks (see
 `pulumi-openhands/src/compute.py`) in flight at once.

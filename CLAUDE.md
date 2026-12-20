@@ -84,7 +84,7 @@ this doc if the instance has been upgraded since — same warning
   includes the `Main.scala` ordered-insertion convention that keeps
   concurrent integrations from conflicting.
 - Schedule/cadence/concurrency: `automations/aoc-solver-daily.json`'s
-  `trigger.schedule` (cron, currently every 5 minutes) and
+  `trigger.schedule` (cron, currently every 15 minutes) and
   `AUTOMATION_MAX_CONCURRENT_RUNS` on the shared instance
   (`pulumi-openhands/src/compute.py`, currently 4) — this is what actually
   bounds how many `aoc-workflow` runs can be in flight at once; the git

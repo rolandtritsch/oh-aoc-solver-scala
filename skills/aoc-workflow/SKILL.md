@@ -11,7 +11,7 @@ This is the only skill the automation prompt names directly; it coordinates
 `aoc-build-state`, `claim_next_part.py`, `aoc-gather`, `aoc-solve`,
 `aoc-submit`, and `integrate_part.py`. **Several runs of this skill now
 execute concurrently** (up to `AUTOMATION_MAX_CONCURRENT_RUNS`, currently 4,
-on a `*/5 * * * *` cadence) — there is no external lock service; git branch
+on a `*/15 * * * *` cadence) — there is no external lock service; git branch
 creation is the coordination primitive. **Do exactly one unit of work this
 run, then stop** — never loop across multiple parts in the same invocation.
 
