@@ -12,7 +12,7 @@ and stop.
 
 ## How work reaches this agent
 
-An OpenHands Automation (`aoc-solver-daily`) runs every 5 minutes and tells
+An OpenHands Automation (`aoc-solver-daily`) runs every 15 minutes and tells
 you to follow the `aoc-workflow` skill against `scala3-aoc`; up to
 `AUTOMATION_MAX_CONCURRENT_RUNS` instances of this run in flight at once.
 You may also be invoked manually with the same instruction.
