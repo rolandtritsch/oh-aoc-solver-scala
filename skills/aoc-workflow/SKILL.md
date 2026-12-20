@@ -68,8 +68,8 @@ Read its output:
   don't retry within this run.
 - `RECOVER_BRANCH=<branch>` — a previous run finished gathering/solving/
   submitting this part but crashed or lost its connection before merging it
-  into `main`. Skip straight to step 5 (integration) for that branch; don't
-  claim anything new this run.
+  into `main`. Skip straight to step 4.5 (verification) for that branch,
+  then step 5 (integration); don't claim anything new this run.
 - `year=... day=... part=... branch=... kind=normal_part|day25_claim` plus
   (for `normal_part`) `problem_exists=...`/`input_exists=...`/
   `code_exists=...`/`confirmed_answer_cached=...` — you've claimed this part.
@@ -110,7 +110,8 @@ On the checked-out claim branch (never `main` directly):
   git push origin <branch>
   ```
   (`source=compared` instead of `submitted` if `aoc-submit` matched an
-  already-cached confirmed answer rather than POSTing.) Continue to step 5.
+  already-cached confirmed answer rather than POSTing.) Continue to
+  step 4.5.
 
 ## 4. Day 25 claim
 
@@ -215,6 +216,52 @@ step added) and continue to step 5:
 ```bash
 git push origin <branch>
 ```
+
+## 4.5. Verify before integrating
+
+Every branch reaching this point — a freshly solved part (step 3) or a
+recovered branch (step 2's `RECOVER_BRANCH`) — must pass the same check CI
+runs before it's allowed anywhere near `main`. This is what actually
+prevents a skipped or interrupted `aoc-solve` verification (its own step 5)
+from landing unformatted/unlinted/broken code on `main` and flooding every
+subsequent push with failing CI runs — `aoc-solve`'s self-check alone isn't
+a sufficient guarantee, since it runs as part of a separate conversation
+that can be cut short before committing its fix.
+
+Skip this step entirely for a `day25_claim` branch — step 4a already runs
+the identical sequence for that branch.
+
+For every other branch (`normal_part` and `RECOVER_BRANCH`), from the
+repository root:
+
+```bash
+cd <year>
+sbt --server --batch 'scalafmtCheckAll; scalafmtSbtCheck'
+sbt --server --batch 'clean; compile; testOnly *'
+sbt --server --batch 'scalafixAll --check'
+cd ..
+python3 scripts/test_function_end_markers.py <year>
+git diff --check
+```
+
+If everything passes cleanly, continue to step 5 with no extra commit.
+
+If anything fails, fix it on this same branch and commit before
+continuing — same remedies as step 4a:
+
+- Formatting check fails: run
+  `sbt --server --batch 'scalafmtAll; scalafmtSbt'` in `<year>` and commit
+  the reformatted files.
+- `scalafixAll --check` fails: run `sbt --server --batch 'scalafixAll'`
+  (no `--check`) in `<year>` and commit the result.
+- A test fails or the build doesn't compile: fix the actual solution code
+  — never weaken or delete a test to make this pass.
+- `test_function_end_markers.py` fails: add or remove `end functionName`
+  markers per `AGENTS.md`'s rule.
+
+Re-run the full sequence after any fix until it is completely clean, then
+commit as `cleanup: <year>/<day2digit>/<part> pre-integration verification`
+on this branch. Only then continue to step 5.
 
 ## 5. Integrate
 
