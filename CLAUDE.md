@@ -20,15 +20,33 @@ oh-aoc-solver-scala/
 │   ├── aoc-gather/            # fetch statement + input + (if accepted) confirmed answer
 │   ├── aoc-solve/             # from-first-principles Scala implementation
 │   └── aoc-submit/            # submit, or compare against an already-accepted answer
-├── automations/
-│   └── aoc-solver-daily.json  # cron trigger; apply.sh creates it if missing, else updates
+├── git-sync/
+│   └── config.json             # non-secret Git Sync connection config; apply.sh merges in token + encryption_key
 ├── secrets/
-│   └── aoc-solver.md          # docs only -- GH_TOKEN / AOC_SESSION purpose/rotation, no values
+│   └── aoc-solver.md          # docs only -- GH_TOKEN / AOC_SESSION / GIT_SYNC_TOKEN / GIT_SYNC_ENCRYPTION_KEY purpose/rotation, no values
 ├── scripts/
 │   └── apply.sh                # pushes everything above to the live instance via its REST API
 └── tests/
     └── test_claim_protocol.py  # credential-free race/reclaim/integration checks against a scratch repo
 ```
+
+The daily cron automation (`aoc-solver-daily`) is deliberately **not** in
+this repo — it lives in the sibling [oh-aoc-solver-scala-automation][] repo
+and is managed via OpenHands' native Git Sync rather than `apply.sh`, since
+Git Sync expects/creates its own dedicated sync repo per backend. See that
+repo's CLAUDE.md for its `automation.yaml` layout.
+
+The Git Sync *connection itself* (which repo/branch/path it points at,
+enabled, interval) is configured from here, though — `git-sync/config.json`
+plus `GIT_SYNC_TOKEN` (falls back to `GH_TOKEN`) and
+`GIT_SYNC_ENCRYPTION_KEY`, pushed via
+`PUT /api/automation/v1/git-sync/config` in `scripts/apply.sh`, checked
+first via `POST /api/automation/v1/git-sync/check`. That endpoint pairing
+(confirmed via `GET /api/automation/openapi.json`, which — unlike the
+agent-server spec — is reachable without auth) is what makes the whole
+Git Sync setup scriptable instead of a one-time manual dashboard click.
+
+[oh-aoc-solver-scala-automation]: ../oh-aoc-solver-scala-automation
 
 ## Why this instance's schema differs from OS.OpenHands.Config's
 
@@ -50,9 +68,9 @@ newer:
   `POST /api/automation/v1/preset/prompt` (a `CreatePromptAutomationRequest`:
   name/prompt/trigger/agent_profile_id/timeout, no tarball needed) — the
   "create once via the Canvas UI" workaround `OS.OpenHands.Config` documents
-  doesn't apply here. `apply.sh` creates if the name isn't found via
-  `GET /api/automation/v1?limit=100` (response key is `automations`, not
-  `items`), otherwise `PATCH`es `/api/automation/v1/{id}`.
+  doesn't apply here. `apply.sh` no longer calls this itself (the automation
+  moved to Git Sync, see above) — kept as a schema note, since it's still
+  what Git Sync's own export/import round-trips against under the hood.
 
 Re-confirm both schemas via their respective `/openapi.json` before trusting
 this doc if the instance has been upgraded since — same warning
@@ -83,8 +101,11 @@ this doc if the instance has been upgraded since — same warning
   them here; `skills/aoc-solve/SKILL.md` just points at it. This now
   includes the `Main.scala` ordered-insertion convention that keeps
   concurrent integrations from conflicting.
-- Schedule/cadence/concurrency: `automations/aoc-solver-daily.json`'s
-  `trigger.schedule` (cron, currently every 15 minutes) and
+- Schedule/cadence: the automation's `trigger.schedule` (cron, currently
+  every 15 minutes), changed via the OpenHands Canvas UI or automation API
+  — not by editing [oh-aoc-solver-scala-automation][] directly, since the
+  synced `automation.yaml` there is encrypted ciphertext, not editable
+  YAML (see that repo's CLAUDE.md). Concurrency:
   `AUTOMATION_MAX_CONCURRENT_RUNS` on the shared instance
   (`pulumi-openhands/src/compute.py`, currently 4) — this is what actually
   bounds how many `aoc-workflow` runs can be in flight at once; the git
@@ -94,6 +115,12 @@ this doc if the instance has been upgraded since — same warning
   current IP isn't on the instance's security-group allowlist — see
   [README.md][]'s "Apply" section for the fix (it lives in
   `pulumi-openhands`, not here).
+- Git Sync connection settings (repo/branch/path/interval/enabled):
+  `git-sync/config.json`. `apply.sh` is a partial-update `PUT` — an omitted
+  field leaves that setting unchanged on the instance, so you don't need to
+  restate every field to tweak one. Re-run `apply.sh` after editing it;
+  `GIT_SYNC_TOKEN` (or `GH_TOKEN`) and `GIT_SYNC_ENCRYPTION_KEY` must both
+  still be set in the environment for this section to run at all.
 
 ## The parallel claim protocol
 
@@ -215,5 +242,9 @@ the other 24 days' part 2s do.
   `GET /api/skills/installed` confirm the profile and all 5 skills are
   present, with each skill's `resolved_ref` matching this repo's current
   commit.
+- `GET /api/automation/v1/git-sync/status` confirms Git Sync is `enabled`,
+  reports `last_synced_commit`/`last_synced_at` after a cycle runs, and
+  surfaces `last_error` if the connection is broken (bad token, unreachable
+  repo, branch conflict with another org on the same repo/branch/path).
 
 [README.md]: README.md
