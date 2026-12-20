@@ -111,6 +111,11 @@ def test_concurrent_claim_race():
               f"out_a={out_a!r} out_b={out_b!r}")
         check("the other worker sees NOTHING_AVAILABLE", len(losers) == 1)
 
+        # Either worker may have won the race (thread scheduling is
+        # nondeterministic) -- refresh workerA's remote-tracking refs before
+        # inspecting them, otherwise this only reliably sees the branch when
+        # workerA itself happened to be the one that pushed it.
+        sh(["git", "fetch", "origin"], cwd=a)
         result = sh(["git", "branch", "-r", "--list", "origin/aoc/claim/*"], cwd=a)
         branches = [l.strip() for l in result.stdout.splitlines() if l.strip()]
         check("exactly one claim branch exists on origin", len(branches) == 1, branches)
