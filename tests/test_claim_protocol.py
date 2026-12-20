@@ -12,6 +12,13 @@ git repo (no network, no AOC_SESSION, no GH_TOKEN needed) to verify:
      key, pushes to main, and deletes the claim branch.
   5. Day-25 claim is unreachable (NOTHING... never even a candidate) until
      every other part of the year is accepted.
+  6. Four workers racing over five open candidates all land on distinct
+     parts, with no duplicate claims -- the realistic shape of
+     AUTOMATION_MAX_CONCURRENT_RUNS=4.
+  7. A real merge conflict during integration exits 1, leaves main
+     untouched and the claim branch intact (not silently force-resolved).
+  8. A lease-protected reclaim attempt against a branch that's still
+     genuinely moving (not dead, just slow) is correctly rejected.
 
 Usage: python3 tests/test_claim_protocol.py
 Exit 0 if every check passes, 1 otherwise (prints which failed).
@@ -169,6 +176,122 @@ def test_day25_unreachable_until_year_complete():
               "day=24" in out_a and "part=2" in out_a, out_a)
 
 
+def test_four_workers_five_candidates_no_duplicates():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        skip = [f"2015/{d:02d}/1" for d in (1, 2, 3, 4, 5)]
+        state = full_state_minus(skip)
+        bare = make_origin(tmpdir, state)
+        workers = [make_worker(tmpdir, bare, f"worker{i}") for i in range(4)]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(run_claim, w) for w in workers]
+            outputs = [f.result()[0] for f in futures]
+
+        claimed = set()
+        for out in outputs:
+            for line in out.splitlines():
+                if line.startswith("branch=aoc/claim/"):
+                    claimed.add(line.split("=", 1)[1])
+        check("4 workers over 5 candidates claim 4 distinct parts",
+              len(claimed) == 4, f"claimed={claimed} outputs={outputs}")
+
+        sh(["git", "fetch", "origin"], cwd=workers[0])
+        result = sh(["git", "branch", "-r", "--list", "origin/aoc/claim/*"], cwd=workers[0])
+        branches = [l.strip() for l in result.stdout.splitlines() if l.strip()]
+        check("exactly 4 claim branches exist on origin (no duplicates)",
+              len(branches) == 4, branches)
+
+
+def test_merge_conflict_leaves_main_and_branch_intact():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        state = full_state_minus(["2015/01/1", "2015/02/1"])
+        bare = make_origin(tmpdir, state)
+        a = make_worker(tmpdir, bare, "workerA")
+        b = make_worker(tmpdir, bare, "workerB")
+
+        # Both branches edit the same line of a shared file differently --
+        # a stand-in for two days' conflicting Main.scala edits.
+        with open(os.path.join(a, "Main.scala"), "w") as f:
+            f.write("line one\n")
+        sh(["git", "add", "Main.scala"], cwd=a)
+        sh(["git", "commit", "-m", "seed Main.scala"], cwd=a)
+        sh(["git", "push", "origin", "main"], cwd=a)
+
+        for worker, key, text in ((a, "2015/01/1", "claimed by A\n"),
+                                   (b, "2015/02/1", "claimed by B\n")):
+            sh(["git", "fetch", "origin"], cwd=worker)
+            sh(["git", "checkout", "main"], cwd=worker)
+            sh(["git", "reset", "--hard", "origin/main"], cwd=worker)
+            year, day, part = key.split("/")
+            branch = f"aoc/claim/{year}/{day}/{part}"
+            sh(["git", "checkout", "-b", branch], cwd=worker)
+            sh(["git", "commit", "--allow-empty", "-m",
+                f"claim: {key}\n\nclaimed_at: 2026-01-01T00:00:00Z\nworker: {worker}"], cwd=worker)
+            with open(os.path.join(worker, "Main.scala"), "w") as f:
+                f.write(text)
+            sh(["git", "add", "Main.scala"], cwd=worker)
+            sh(["git", "commit", "-m", f"solve {key}"], cwd=worker)
+            sh(["git", "commit", "--allow-empty", "-m",
+                f"submitted: {key} accepted answer=x source=submitted"], cwd=worker)
+            sh(["git", "push", "origin", branch], cwd=worker)
+
+        result_1 = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
+                                    "--branch", "aoc/claim/2015/01/1"],
+                                   cwd=a, capture_output=True, text=True)
+        check("first integration succeeds", result_1.returncode == 0,
+              result_1.stdout + result_1.stderr)
+
+        result_2 = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
+                                    "--branch", "aoc/claim/2015/02/1"],
+                                   cwd=b, capture_output=True, text=True)
+        check("second (conflicting) integration exits 1",
+              result_2.returncode == 1, result_2.stdout + result_2.stderr)
+
+        sh(["git", "fetch", "origin"], cwd=b)
+        result = sh(["git", "show", "origin/main:Main.scala"], cwd=b)
+        check("main still has only the first (successful) integration's content",
+              result.stdout == "claimed by A\n", result.stdout)
+
+        remaining = sh(["git", "branch", "-r", "--list", "origin/aoc/claim/2015/02/1"], cwd=b)
+        check("the conflicting branch was left intact, not deleted",
+              remaining.stdout.strip() != "")
+
+
+def test_reclaim_rejected_when_branch_still_moving():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        state = full_state_minus(["2015/01/1"])
+        bare = make_origin(tmpdir, state)
+        a = make_worker(tmpdir, bare, "workerA")
+        b = make_worker(tmpdir, bare, "workerB")
+
+        branch = "aoc/claim/2015/01/1"
+        sh(["git", "checkout", "-b", branch, "origin/main"], cwd=a)
+        sh(["git", "commit", "--allow-empty", "-m",
+            "claim: 2015/01/1\n\nclaimed_at: 2000-01-01T00:00:00Z\nworker: slow-worker"], cwd=a)
+        sh(["git", "push", "origin", branch], cwd=a)
+
+        # workerB fetches and observes the branch is old enough to look
+        # stale, but before it pushes its reclaim, workerA (still actually
+        # alive) advances the branch -- the lease must then reject workerB.
+        sh(["git", "fetch", "origin"], cwd=b)
+        old_sha = sh(["git", "rev-parse", f"origin/{branch}"], cwd=b).stdout.strip()
+
+        sh(["git", "commit", "--allow-empty", "-m", "still working"], cwd=a)
+        sh(["git", "push", "origin", branch], cwd=a)
+
+        pushed = subprocess.run(
+            ["git", "push", "origin", f"HEAD:refs/heads/{branch}",
+             f"--force-with-lease={branch}:{old_sha}"],
+            cwd=b, capture_output=True, text=True)
+        check("a lease-based reclaim against a since-moved branch is rejected",
+              pushed.returncode != 0, pushed.stdout + pushed.stderr)
+
+        sh(["git", "fetch", "origin"], cwd=a)
+        tip = sh(["git", "rev-parse", f"origin/{branch}"], cwd=a).stdout.strip()
+        check("the genuinely-alive worker's branch is untouched",
+              tip != old_sha)
+
+
 def test_integration_merges_and_upserts_state():
     with tempfile.TemporaryDirectory() as tmpdir:
         state = full_state_minus(["2015/01/1"])
@@ -211,6 +334,9 @@ def main():
     test_stale_claim_is_reclaimed()
     test_fresh_claim_is_not_reclaimed()
     test_day25_unreachable_until_year_complete()
+    test_four_workers_five_candidates_no_duplicates()
+    test_merge_conflict_leaves_main_and_branch_intact()
+    test_reclaim_rejected_when_branch_still_moving()
     test_integration_merges_and_upserts_state()
 
     print()
