@@ -119,7 +119,16 @@ directory back here. To change the schedule, prompt, or trigger, edit
 the OpenHands Canvas UI directly and let Git Sync push the change back out.
 
 See [oh-aoc-solver-scala-automation][]'s own README.md and CLAUDE.md for the
-Git Sync setup and sync format itself.
+synced content/format itself.
+
+`apply.sh` *does* configure the Git Sync connection itself (which repo it
+points at, enabled/interval/etc.), via the instance's own
+`/api/automation/v1/git-sync/*` REST endpoints — see `git-sync/config.json`
+and `scripts/apply.sh`'s "Git Sync" section. This needs `GIT_SYNC_TOKEN`
+(falls back to `GH_TOKEN` if unset — needs push access to
+[oh-aoc-solver-scala-automation][] specifically, which the bot's own
+`GH_TOKEN` may not have) and `GIT_SYNC_ENCRYPTION_KEY` set — see
+`secrets/aoc-solver.md`.
 
 ### Troubleshooting: `apply.sh` hangs or every call times out
 

@@ -20,8 +20,10 @@ oh-aoc-solver-scala/
 │   ├── aoc-gather/            # fetch statement + input + (if accepted) confirmed answer
 │   ├── aoc-solve/             # from-first-principles Scala implementation
 │   └── aoc-submit/            # submit, or compare against an already-accepted answer
+├── git-sync/
+│   └── config.json             # non-secret Git Sync connection config; apply.sh merges in token + encryption_key
 ├── secrets/
-│   └── aoc-solver.md          # docs only -- GH_TOKEN / AOC_SESSION purpose/rotation, no values
+│   └── aoc-solver.md          # docs only -- GH_TOKEN / AOC_SESSION / GIT_SYNC_TOKEN / GIT_SYNC_ENCRYPTION_KEY purpose/rotation, no values
 ├── scripts/
 │   └── apply.sh                # pushes everything above to the live instance via its REST API
 └── tests/
@@ -33,6 +35,16 @@ this repo — it lives in the sibling [oh-aoc-solver-scala-automation][] repo
 and is managed via OpenHands' native Git Sync rather than `apply.sh`, since
 Git Sync expects/creates its own dedicated sync repo per backend. See that
 repo's CLAUDE.md for its `automation.yaml` layout.
+
+The Git Sync *connection itself* (which repo/branch/path it points at,
+enabled, interval) is configured from here, though — `git-sync/config.json`
+plus `GIT_SYNC_TOKEN` (falls back to `GH_TOKEN`) and
+`GIT_SYNC_ENCRYPTION_KEY`, pushed via
+`PUT /api/automation/v1/git-sync/config` in `scripts/apply.sh`, checked
+first via `POST /api/automation/v1/git-sync/check`. That endpoint pairing
+(confirmed via `GET /api/automation/openapi.json`, which — unlike the
+agent-server spec — is reachable without auth) is what makes the whole
+Git Sync setup scriptable instead of a one-time manual dashboard click.
 
 [oh-aoc-solver-scala-automation]: ../oh-aoc-solver-scala-automation
 
@@ -101,6 +113,12 @@ this doc if the instance has been upgraded since — same warning
   current IP isn't on the instance's security-group allowlist — see
   [README.md][]'s "Apply" section for the fix (it lives in
   `pulumi-openhands`, not here).
+- Git Sync connection settings (repo/branch/path/interval/enabled):
+  `git-sync/config.json`. `apply.sh` is a partial-update `PUT` — an omitted
+  field leaves that setting unchanged on the instance, so you don't need to
+  restate every field to tweak one. Re-run `apply.sh` after editing it;
+  `GIT_SYNC_TOKEN` (or `GH_TOKEN`) and `GIT_SYNC_ENCRYPTION_KEY` must both
+  still be set in the environment for this section to run at all.
 
 ## The parallel claim protocol
 
@@ -222,5 +240,9 @@ the other 24 days' part 2s do.
   `GET /api/skills/installed` confirm the profile and all 5 skills are
   present, with each skill's `resolved_ref` matching this repo's current
   commit.
+- `GET /api/automation/v1/git-sync/status` confirms Git Sync is `enabled`,
+  reports `last_synced_commit`/`last_synced_at` after a cycle runs, and
+  surfaces `last_error` if the connection is broken (bad token, unreachable
+  repo, branch conflict with another org on the same repo/branch/path).
 
 [README.md]: README.md

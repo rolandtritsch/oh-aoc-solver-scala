@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "repo_url": "https://github.com/rolandtritsch/oh-aoc-solver-scala-automation.git",
+  "branch": "automations",
+  "path": "automations",
+  "interval_seconds": 900
+}

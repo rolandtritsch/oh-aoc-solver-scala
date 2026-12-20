@@ -4,16 +4,32 @@
 # safe to re-run. Never diffs against live state -- a file deleted here is
 # NOT removed from the instance; delete it there by hand too.
 #
-# The automation itself is no longer pushed from here -- it's managed via
-# OpenHands' native Git Sync, synced from oh-aoc-solver-scala-automation.
-# See that repo's README.md, and this repo's README.md's "Automation" section.
+# The automation definition itself is no longer pushed from here -- it's
+# managed via OpenHands' native Git Sync, synced from
+# oh-aoc-solver-scala-automation. This script does configure *that Git Sync
+# connection itself* (git-sync/config.json + the two vars below), via the
+# instance's git-sync REST API -- see that repo's README.md for the synced
+# content, and this repo's README.md's "Automation" section for the split.
 #
 # Required env vars:
 #   OPENHANDS_FQDN        e.g. openhands.tritsch.org
 #   OPENHANDS_API_KEY     the instance's LOCAL_BACKEND_API_KEY
 # Optional (skipped with a message if unset):
-#   GH_TOKEN              pushed as the 'GH_TOKEN' instance secret
-#   AOC_SESSION           pushed as the 'AOC_SESSION' instance secret
+#   GH_TOKEN                 pushed as the 'GH_TOKEN' instance secret
+#   GIT_SYNC_TOKEN           needs push access to
+#                            oh-aoc-solver-scala-automation; used only to
+#                            configure Git Sync, never pushed as an instance
+#                            secret itself. Falls back to GH_TOKEN if unset
+#                            -- set it separately rather than widening
+#                            GH_TOKEN's own scope if you'd rather keep the
+#                            bot's instance-secret token narrowly scoped.
+#   GIT_SYNC_ENCRYPTION_KEY  required alongside GIT_SYNC_TOKEN/GH_TOKEN to
+#                            configure Git Sync; encrypts the git-sync
+#                            token/config at rest on the instance --
+#                            generate once (e.g. `openssl rand -hex 32`),
+#                            keep stable, store it wherever you keep
+#                            GH_TOKEN/AOC_SESSION
+#   AOC_SESSION              pushed as the 'AOC_SESSION' instance secret
 #
 # Unlike OS.OpenHands.Config's apply.sh, there's no Easy Auth/Entra in front
 # of this instance -- just the IP allowlist + LOCAL_BACKEND_API_KEY, so only
@@ -73,6 +89,24 @@ else
     api POST "/api/skills/install" "$payload" >/dev/null
     echo "installed/updated skill: $name"
   done
+fi
+
+echo "== Git Sync =="
+GIT_SYNC_TOKEN="${GIT_SYNC_TOKEN:-${GH_TOKEN:-}}"
+if [ -z "$GIT_SYNC_TOKEN" ] || [ -z "${GIT_SYNC_ENCRYPTION_KEY:-}" ]; then
+  echo "(skipped -- set GIT_SYNC_TOKEN (or GH_TOKEN) with push access to oh-aoc-solver-scala-automation, and GIT_SYNC_ENCRYPTION_KEY, to configure Git Sync)"
+else
+  payload="$(jq --arg token "$GIT_SYNC_TOKEN" --arg key "$GIT_SYNC_ENCRYPTION_KEY" \
+    '. + {token: $token, encryption_key: $key}' "$REPO_ROOT/git-sync/config.json")"
+  check="$(api POST /api/automation/v1/git-sync/check "$payload")"
+  if [ "$(echo "$check" | jq -r '.ok')" != "true" ]; then
+    echo "git-sync check failed: $check" >&2
+    exit 1
+  fi
+  api PUT /api/automation/v1/git-sync/config "$payload" >/dev/null
+  echo "git sync configured"
+  api POST /api/automation/v1/git-sync/sync "" >/dev/null
+  echo "git sync cycle triggered"
 fi
 
 echo "== Secrets =="
