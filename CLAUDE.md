@@ -101,9 +101,11 @@ this doc if the instance has been upgraded since — same warning
   them here; `skills/aoc-solve/SKILL.md` just points at it. This now
   includes the `Main.scala` ordered-insertion convention that keeps
   concurrent integrations from conflicting.
-- Schedule/cadence: `automation.yaml`'s `trigger.schedule` (cron, currently
-  every 15 minutes) in [oh-aoc-solver-scala-automation][], edited via PR
-  there and pulled in by Git Sync — not in this repo. Concurrency:
+- Schedule/cadence: the automation's `trigger.schedule` (cron, currently
+  every 15 minutes), changed via the OpenHands Canvas UI or automation API
+  — not by editing [oh-aoc-solver-scala-automation][] directly, since the
+  synced `automation.yaml` there is encrypted ciphertext, not editable
+  YAML (see that repo's CLAUDE.md). Concurrency:
   `AUTOMATION_MAX_CONCURRENT_RUNS` on the shared instance
   (`pulumi-openhands/src/compute.py`, currently 4) — this is what actually
   bounds how many `aoc-workflow` runs can be in flight at once; the git

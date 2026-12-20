@@ -114,12 +114,12 @@ one. Git Sync only covers automation definitions (not agent profiles or
 skills, which have no native git-sync equivalent yet), and OpenHands' own
 docs recommend a dedicated sync repo per backend rather than reusing a
 codebase repo — hence the split rather than adding an `automations/`
-directory back here. To change the schedule, prompt, or trigger, edit
-`automation.yaml` in that repo (via PR) and let Git Sync pull it in, or use
-the OpenHands Canvas UI directly and let Git Sync push the change back out.
-
-See [oh-aoc-solver-scala-automation][]'s own README.md and CLAUDE.md for the
-synced content/format itself.
+directory back here. To change the schedule, prompt, or trigger, use the
+OpenHands Canvas UI or the automation API directly — **not** by editing
+the synced repo, since what it holds is encrypted ciphertext, not plain
+YAML (confirmed by inspecting the actual exported content; see
+[oh-aoc-solver-scala-automation][]'s README.md). It's a git-backed backup
+and version history, not an edit target.
 
 `apply.sh` *does* configure the Git Sync connection itself (which repo it
 points at, enabled/interval/etc.), via the instance's own
