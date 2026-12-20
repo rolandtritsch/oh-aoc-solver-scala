@@ -21,6 +21,59 @@ git itself as the only coordination mechanism between concurrent runs.
 [pcc-aoc-solver-scala]: ../pcc-aoc-solver-scala
 [CLAUDE.md]: CLAUDE.md
 
+## How it works
+
+What one automation run does — claim one unit of work via a git branch,
+handle it, integrate it, stop:
+
+```mermaid
+flowchart TD
+    A[Start: fresh clone, reset to origin/main] --> B{".openhands.state exists?"}
+    B -- no --> C[aoc-build-state: full reconciliation scan]
+    C --> D[claim_next_part.py]
+    B -- yes --> D
+    D --> E{"unmerged 'submitted:' branch found?"}
+    E -- yes --> F[integrate_part.py on that branch]
+    F --> Z[Stop]
+    E -- no --> G{claim a candidate<br/>for the current phase}
+    G -- DONE --> Z
+    G -- NOTHING_AVAILABLE --> Z
+    G -- claimed, kind=normal_part --> H[gather / solve / submit]
+    H --> I{aoc-submit exit code}
+    I -- "0 accepted" --> J["commit 'submitted:' marker"]
+    I -- "1 wrong answer" --> K[delete claim branch]
+    I -- "2 rate limited" --> L[leave claim branch, stop]
+    J --> N[integrate_part.py]
+    G -- claimed, kind=day25_claim --> O[full-year verification<br/>+ cleanup commit if needed]
+    O --> P[claim_day25.py]
+    P -- "0 confirmed" --> J
+    P -- "1 not complete" --> Q[re-check against fresh main;<br/>retry once or delete claim]
+    N --> Z
+    K --> Z
+    L --> Z
+    Q --> Z
+```
+
+Which year/phase is "current" — the state a single git repository (`main`'s
+`.openhands.state`) moves through, independent of how many runs are
+claiming work inside it at once:
+
+```mermaid
+stateDiagram-v2
+    [*] --> part1Sweep: earliest year with<br/>an unaccepted part
+    part1Sweep --> part1Sweep: claim + solve one day's part1
+    part1Sweep --> part2Sweep: every day 1-25 part1 accepted
+    part2Sweep --> part2Sweep: claim + solve one day's part2
+    part2Sweep --> day25Claim: every day 1-24 part2 accepted
+    day25Claim --> day25Claim: verification fix-up, or a<br/>not-yet-landed part2 retry
+    day25Claim --> yearDone: year/25/2 accepted
+    yearDone --> part1Sweep: next year becomes current
+    yearDone --> [*]: 2025 done — DONE
+```
+
+See [CLAUDE.md][]'s "parallel claim protocol" section for the branch-naming,
+staleness, and crash-recovery details these diagrams gloss over.
+
 ## Prerequisites
 
 - The `openhands.tritsch.org` instance already deployed (`pulumi-openhands`),

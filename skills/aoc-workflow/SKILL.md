@@ -115,8 +115,53 @@ On the checked-out claim branch (never `main` directly):
 ## 4. Day 25 claim
 
 If `claim_next_part.py` reported `kind=day25_claim`, this phase is only ever
-reached once every other part of the year is already accepted in `main` —
-run `aoc-submit`'s `claim_day25.py --year <year>` directly on the claimed
+reached once every other part of the year is already accepted in `main`.
+This is the year's one and only checkpoint, so before claiming the star,
+verify the whole year is actually healthy — not just that every part is
+individually `accepted` in `.openhands.state`.
+
+### 4a. Full-year verification
+
+On the claimed branch, from the repository root, run exactly what this
+repo's own CI matrix runs for `<year>` (see `scala3-aoc/.github/workflows/
+ci.yml` and `AGENTS.md`'s Verification section):
+
+```bash
+cd <year>
+sbt --server --batch 'scalafmtCheckAll; scalafmtSbtCheck'
+sbt --server --batch 'clean; compile; testOnly *'
+sbt --server --batch 'scalafixAll --check'
+cd ..
+python3 scripts/test_function_end_markers.py <year>
+git diff --check
+```
+
+If everything passes cleanly, continue to step 4b with no extra commit.
+
+If anything fails, fix it and commit the fix on this same branch before
+proceeding — never claim the star over a year that wouldn't pass its own
+CI:
+
+- Formatting check fails: run
+  `sbt --server --batch 'scalafmtAll; scalafmtSbt'` in `<year>` and commit
+  the reformatted files.
+- `scalafixAll --check` fails: run `sbt --server --batch 'scalafixAll'`
+  (no `--check`) in `<year>` and commit the result.
+- A test fails or the build doesn't compile: this means some earlier day's
+  solution regressed (e.g. a shared `util` change broke another day, or a
+  past commit was never actually verified). Fix the solution code for
+  whichever day/part is actually broken — don't weaken or delete its test
+  to make this pass.
+- `test_function_end_markers.py` fails: add or remove `end functionName`
+  markers per `AGENTS.md`'s rule.
+
+Re-run the full sequence above after any fix until it is completely clean,
+then commit everything as one `cleanup: <year> full-year verification`
+commit on this branch. Only then continue to step 4b.
+
+### 4b. Claim the star
+
+Run `aoc-submit`'s `claim_day25.py --year <year>` directly on the claimed
 branch (no gather/solve needed):
 
 - exit `0`: commit the submitted marker with a synthetic answer, matching

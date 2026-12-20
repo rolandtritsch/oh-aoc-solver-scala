@@ -107,6 +107,15 @@ parallel effort.
   phase is derived purely from what's `accepted` in `origin/main` — the next
   year never starts until this one's `<year>/25/2` key is present, so there
   is no separate "advance to next year" bookkeeping to get out of sync.
+- **Day 25's claim is also the year's one full-health-check gate**: before
+  POSTing the 50th-star claim, `aoc-workflow` step 4a runs the exact same
+  `scalafmtCheckAll`/`clean;compile;testOnly *`/`scalafixAll --check`/
+  end-marker sequence `scala3-aoc`'s own CI runs for that year, and commits
+  a `cleanup:` fix on the claim branch if anything's broken — per-part
+  `accepted` entries alone don't catch a later day's change regressing an
+  earlier one (e.g. a shared `util` edit), so this is the only point that
+  actually confirms the full year still passes its own CI before it's
+  declared done.
 - **Staleness**: a claim branch untouched for more than 45 minutes (1.5x the
   run timeout) is reclaimable via `--force-with-lease`, which only succeeds
   if the branch truly hasn't moved — a worker that's just slow, not dead,
