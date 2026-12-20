@@ -90,6 +90,10 @@ this doc if the instance has been upgraded since — same warning
   bounds how many `aoc-workflow` runs can be in flight at once; the git
   claim protocol below is what keeps them from duplicating or corrupting
   each other's work at any concurrency level.
+- `apply.sh` hanging or timing out on every call: almost always your
+  current IP isn't on the instance's security-group allowlist — see
+  [README.md][]'s "Apply" section for the fix (it lives in
+  `pulumi-openhands`, not here).
 
 ## The parallel claim protocol
 
