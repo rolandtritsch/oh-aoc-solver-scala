@@ -35,6 +35,11 @@ SUBMITTED_RE = re.compile(
 )
 
 
+def _branch_exists_on_remote(branch):
+    ok, _ = run_ok(["git", "ls-remote", "--exit-code", "--heads", "origin", branch])
+    return ok
+
+
 def _find_submitted_marker(branch):
     ok, result = run_ok(["git", "log", f"origin/{branch}", "--format=%s"])
     if not ok:
@@ -56,6 +61,17 @@ def main():
     args = ap.parse_args()
     branch = args.branch
 
+    run_ok(["git", "fetch", "origin", "main",
+            f"+refs/heads/{branch}:refs/remotes/origin/{branch}"])
+
+    if not _branch_exists_on_remote(branch):
+        # Another concurrent run already merged (and deleted) this branch
+        # between our recovery scan and this call -- not an error, just a
+        # race we lost. Nothing left to do.
+        print(f"{branch} no longer exists on origin -- already integrated by "
+              f"another run, nothing to do")
+        return 0
+
     marker = _find_submitted_marker(branch)
     if marker is None:
         print(f"error: {branch} has no 'submitted:' marker commit -- not ready to integrate",
@@ -68,7 +84,15 @@ def main():
         run(["git", "fetch", "origin", "main"])
         run(["git", "checkout", "main"])
         run(["git", "reset", "--hard", "origin/main"])
-        run(["git", "fetch", "origin", f"{branch}:refs/remotes/origin/{branch}"])
+
+        fetched, _ = run_ok(["git", "fetch", "origin", f"{branch}:refs/remotes/origin/{branch}"])
+        if not fetched:
+            # Vanished mid-loop -- someone else finished it while we were
+            # retrying a push. Confirm and bail out cleanly rather than
+            # merging whatever stale ref happens to be lying around locally.
+            print(f"{branch} disappeared mid-retry -- already integrated by "
+                  f"another run, nothing to do")
+            return 0
 
         ok, _ = run_ok(["git", "merge", "--no-ff", f"origin/{branch}",
                          "-m", f"Merge {key}: accepted answer={answer}"])
