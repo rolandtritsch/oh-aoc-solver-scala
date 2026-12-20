@@ -25,14 +25,17 @@ You may also be invoked manually with the same instruction.
   `origin/main` — never edit it on a claim branch yourself.
 - If `.openhands.state` doesn't exist yet, build it from scratch
   (`aoc-build-state`).
-- Otherwise, claim one part via `claim_next_part.py` (`aoc-workflow`'s
-  step 2) — it picks from the current phase for the current year (all
+- Otherwise, claim one unit of work via `claim_next_part.py` (`aoc-workflow`'s
+  step 2) — it picks from the current phase for the current year
+  (bootstrapping the year's project if it doesn't exist yet, then all
   part 1s, then all part 2s, then the day-25 claim, one year at a time;
   the next year never starts early) and claims it by pushing a uniquely
   named git branch, which is this protocol's only coordination mechanism.
-  Do exactly that one claimed part: gather the official material if
-  missing, implement the Scala solution from first principles, verify it
-  with `sbt test`, submit it, then integrate the branch back into `main`.
+  Do exactly that one claimed thing: if it's a year bootstrap, scaffold
+  `YYYY/` from `0000/`'s template and add it to `.github/workflows/
+  ci.yml`'s matrix; otherwise gather the official material if missing,
+  implement the Scala solution from first principles, verify it with
+  `sbt test`, and submit it. Then integrate the branch back into `main`.
 - Commit to your claim branch as you go, using the configured bot identity.
   Only `integrate_part.py` ever commits directly to `main`.
 

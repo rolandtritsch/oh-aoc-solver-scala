@@ -35,11 +35,17 @@ def detect_phase(state):
     """Return (year, phase, candidates) where candidates is a list of
     (day, part) ints, or (None, "DONE", []) once every year 2015-2025 is
     fully done (including its day-25 claim).
+
+    "year-bootstrap" has an empty candidate list -- it's a single,
+    year-scoped unit of work (claimed and branched by year alone, not by
+    day/part), handled specially by claim_next_part.py.
     """
     accepted = accepted_set(state)
     for year in YEARS:
         if f"{year}/25/2" in accepted:
             continue  # this year is fully done, keep looking at later years
+        if not os.path.isdir(str(year)):
+            return year, "year-bootstrap", []
         part1_missing = [d for d in range(1, 26) if f"{year}/{d:02d}/1" not in accepted]
         if part1_missing:
             return year, "part1-sweep", [(d, 1) for d in part1_missing]
@@ -52,6 +58,10 @@ def detect_phase(state):
 
 def branch_name(year, day, part):
     return f"aoc/claim/{year}/{day:02d}/{part}"
+
+
+def bootstrap_branch_name(year):
+    return f"aoc/claim/{year}/bootstrap"
 
 
 def state_key(year, day, part):

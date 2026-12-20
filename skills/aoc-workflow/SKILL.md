@@ -1,6 +1,6 @@
 ---
 name: aoc-workflow
-description: Top-level entry point for the AoC solver. Do exactly one unit of work (a claim, an integration, or a part), then stop. Invoked by the aoc-solver-daily automation and by manual runs. Safe to run several concurrently.
+description: Top-level entry point for the AoC solver. Do exactly one unit of work (a claim, an integration, a year bootstrap, or a part), then stop. Invoked by the aoc-solver-daily automation and by manual runs. Safe to run several concurrently.
 triggers:
   - aoc-workflow
   - solve next day
@@ -49,13 +49,16 @@ python3 <aoc-workflow skill directory>/scripts/claim_next_part.py
 ```
 
 This does three things in order, entirely via git (no new infrastructure):
-recovers a previously-finished-but-unmerged part if one exists, otherwise
-detects the current phase (`part1-sweep` → `part2-sweep` → `day25-claim`,
-one year at a time — the next year never starts until this year's
-`<year>/25/2` is accepted) and attempts to claim one part from it by pushing
+recovers a previously-finished-but-unmerged unit of work if one exists,
+otherwise detects the current phase for the current year —
+`year-bootstrap` (only if `<year>/` doesn't exist yet) → `part1-sweep` →
+`part2-sweep` → `day25-claim` — and claims one candidate from it by pushing
 an empty-commit marker to a never-before-seen branch name
-(`aoc/claim/<year>/<day>/<part>`) — git's atomic ref-creation means only one
-concurrent run can ever win that push for a given part. A claim branch
+(`aoc/claim/<year>/<day>/<part>`, or `aoc/claim/<year>/bootstrap` for a
+year bootstrap) — git's atomic ref-creation means only one concurrent run
+can ever win that push for a given candidate. The next year never starts
+until this one's `<year>/25/2` is accepted, so there's no separate
+"advance to next year" bookkeeping to get out of sync. A claim branch
 untouched for more than 45 minutes is treated as abandoned (a crashed or
 timed-out run) and safely reclaimed via `--force-with-lease`.
 
@@ -63,20 +66,58 @@ Read its output:
 
 - `DONE` — every part 2015-2025 is accepted. Say so and stop.
 - `NOTHING_AVAILABLE year=... phase=...` — the current phase has work left,
-  but every remaining part is already claimed by another in-flight run.
-  **This is a normal, successful outcome, not a failure** — say so and stop;
-  don't retry within this run.
-- `RECOVER_BRANCH=<branch>` — a previous run finished gathering/solving/
-  submitting this part but crashed or lost its connection before merging it
-  into `main`. Skip straight to step 5 (integration) for that branch; don't
-  claim anything new this run.
+  but every remaining candidate is already claimed by another in-flight
+  run. **This is a normal, successful outcome, not a failure** — say so and
+  stop; don't retry within this run.
+- `RECOVER_BRANCH=<branch>` — a previous run finished its unit of work (a
+  part's gather/solve/submit, or a year's bootstrap) but crashed or lost
+  its connection before merging it into `main`. Skip straight to step 6
+  (integration) for that branch; don't claim anything new this run.
+- `year=... kind=year_bootstrap branch=...` — this year's `YYYY/` project
+  doesn't exist yet. `git checkout <branch>` and continue to step 3.
 - `year=... day=... part=... branch=... kind=normal_part|day25_claim` plus
   (for `normal_part`) `problem_exists=...`/`input_exists=...`/
-  `code_exists=...`/`confirmed_answer_cached=...` — you've claimed this part.
-  `git checkout <branch>` and continue to step 3 (`normal_part`) or step 4
-  (`day25_claim`).
+  `code_exists=...`/`confirmed_answer_cached=...` — you've claimed this
+  part. `git checkout <branch>` and continue to step 4 (`normal_part`) or
+  step 5 (`day25_claim`).
 
-## 3. Normal part: gather, solve, submit
+## 3. Year bootstrap
+
+If `claim_next_part.py` reported `kind=year_bootstrap`, `<year>/` doesn't
+exist yet — this is only ever the very first claimable unit of work for a
+year, before any day's part1 can be claimed. On the checked-out
+`aoc/claim/<year>/bootstrap` branch:
+
+1. Copy `0000/`'s structure into `<year>/`: `build.sbt`, `project/`,
+   `.scalafmt.conf`, `.scalafix.conf`, the `.scalafix/` rule sources, and
+   an empty `aoc<year>.util` package — adapting package names from
+   `aoc0000` to `aoc<year>`. Do **not** copy `0000`'s actual Day00 logic or
+   its `day00` package; `<year>/Main.scala` starts with no days wired in
+   yet (see `AGENTS.md`'s ZIO entrypoint convention for its shape once days
+   exist).
+2. **Add `'<year>'` to `.github/workflows/ci.yml`'s `matrix.year` list**, in
+   ascending year order, in the same commit. A year with code but no CI
+   coverage is a silent gap — this happened once already for 2019, see
+   `scala3-aoc/AGENTS.md`'s bootstrap note.
+3. Verify the fresh scaffold, from inside `<year>/`:
+   ```bash
+   sbt --server --batch 'scalafmtCheckAll; scalafmtSbtCheck'
+   sbt --server --batch 'clean; compile; testOnly *'
+   sbt --server --batch 'scalafixAll --check'
+   ```
+   All must pass (an empty project with no days should trivially compile
+   and format clean) before continuing.
+4. Commit everything (the scaffold plus the `ci.yml` change) with the bot
+   identity, then commit the finished marker — this is what lets a later
+   run recognize "bootstrap done, just needs merging" if this run dies
+   before step 6:
+   ```bash
+   git commit --allow-empty -m "bootstrap: <year> complete"
+   git push origin <branch>
+   ```
+   Continue to step 6.
+
+## 4. Normal part: gather, solve, submit
 
 On the checked-out claim branch (never `main` directly):
 
@@ -104,15 +145,15 @@ On the checked-out claim branch (never `main` directly):
   something to paper over.
 - `aoc-submit` exit `0` (accepted or matched): commit a marker — this is
   the durable breadcrumb that lets a *later* run recognize "done solving,
-  just needs merging" if this run dies before step 5:
+  just needs merging" if this run dies before step 6:
   ```bash
   git commit --allow-empty -m "submitted: <year>/<day2digit>/<part> accepted answer=<value> source=submitted"
   git push origin <branch>
   ```
   (`source=compared` instead of `submitted` if `aoc-submit` matched an
-  already-cached confirmed answer rather than POSTing.) Continue to step 5.
+  already-cached confirmed answer rather than POSTing.) Continue to step 6.
 
-## 4. Day 25 claim
+## 5. Day 25 claim
 
 If `claim_next_part.py` reported `kind=day25_claim`, this phase is only ever
 reached once every other part of the year is already accepted in `main`.
@@ -120,7 +161,7 @@ This is the year's one and only checkpoint, so before claiming the star,
 verify the whole year is actually healthy — not just that every part is
 individually `accepted` in `.openhands.state`.
 
-### 4a. Full-year verification
+### 5a. Full-year verification
 
 On the claimed branch, from the repository root, run exactly what this
 repo's own CI matrix runs for `<year>` (see `scala3-aoc/.github/workflows/
@@ -136,7 +177,7 @@ python3 scripts/test_function_end_markers.py <year>
 git diff --check
 ```
 
-If everything passes cleanly, continue to step 4b with no extra commit.
+If everything passes cleanly, continue to step 5b with no extra commit.
 
 If anything fails, fix it and commit the fix on this same branch before
 proceeding — never claim the star over a year that wouldn't pass its own
@@ -157,16 +198,16 @@ CI:
 
 Re-run the full sequence above after any fix until it is completely clean,
 then commit everything as one `cleanup: <year> full-year verification`
-commit on this branch. Only then continue to step 4b.
+commit on this branch. Only then continue to step 5b.
 
-### 4b. Claim the star
+### 5b. Claim the star
 
 Run `aoc-submit`'s `claim_day25.py --year <year>` directly on the claimed
 branch (no gather/solve needed):
 
 - exit `0`: commit the submitted marker with a synthetic answer, matching
-  step 3's format: `submitted: <year>/25/2 accepted answer=auto source=claimed`.
-  Push the branch, continue to step 5.
+  step 4's format: `submitted: <year>/25/2 accepted answer=auto source=claimed`.
+  Push the branch, continue to step 6.
 - exit `1`: don't commit a marker. Re-fetch `origin/main` and re-check
   whether every `<year>/*` part really is accepted — if something is
   genuinely still missing, report it clearly (another run's integration may
@@ -175,18 +216,19 @@ branch (no gather/solve needed):
   *does* now show accepted, retry `claim_day25.py` once immediately rather
   than treating it as a bug.
 
-## 5. Integrate
+## 6. Integrate
 
 ```bash
 python3 <aoc-workflow skill directory>/scripts/integrate_part.py --branch <branch>
 ```
 
-Fetches the latest `main`, merges the branch in (`--no-ff`), upserts
-exactly one key into `.openhands.state` from the branch's submitted marker,
-and pushes — retrying with backoff if another run's integration landed
-first. `.openhands.state` is **never** edited on a claim branch, only here,
-against the freshest possible `main` — this is what keeps concurrent
-integrations from ever corrupting each other's entries.
+Fetches the latest `main`, merges the branch in (`--no-ff`), and — for a
+part branch — upserts exactly one key into `.openhands.state` from the
+branch's submitted marker, pushing and retrying with backoff if another
+run's integration landed first. `.openhands.state` is **never** edited on a
+claim branch, only here, against the freshest possible `main` — this is
+what keeps concurrent integrations from ever corrupting each other's
+entries. A year-bootstrap branch has no state key; it's just merged.
 
 - exit `0`: done, branch deleted. Stop.
 - exit `1`: a real merge conflict (not a push race) — most likely two days'
@@ -196,7 +238,7 @@ integrations from ever corrupting each other's entries.
 - exit `2`: push kept losing the race after all retries. Branch is left
   intact — a later run's step 2 recovery scan will find and finish it. Stop.
 
-## 6. Stop
+## 7. Stop
 
 Whether this run claimed new work, recovered a stranded integration, or
 found nothing available: end after handling exactly one unit of work. The

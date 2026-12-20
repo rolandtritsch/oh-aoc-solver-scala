@@ -19,6 +19,11 @@ git repo (no network, no AOC_SESSION, no GH_TOKEN needed) to verify:
      untouched and the claim branch intact (not silently force-resolved).
   8. A lease-protected reclaim attempt against a branch that's still
      genuinely moving (not dead, just slow) is correctly rejected.
+  9. A brand-new year (no YYYY/ directory yet) is its own claimable
+     "year-bootstrap" unit of work: racing workers don't duplicate it,
+     an unmerged-but-finished bootstrap is recoverable, integrating it
+     never touches .openhands.state, and the next claim moves on to that
+     year's part1-sweep.
 
 Usage: python3 tests/test_claim_protocol.py
 Exit 0 if every check passes, 1 otherwise (prints which failed).
@@ -68,7 +73,12 @@ def full_state_minus(skip_keys):
     return {"schema": 1, "updated_at": "2026-01-01T00:00:00Z", "parts": parts}
 
 
-def make_origin(tmpdir, state):
+def make_origin(tmpdir, state, year_dirs=("2015",)):
+    """year_dirs: years whose YYYY/ project directory should already exist
+    (detect_phase's year-bootstrap check looks for this) -- defaults to just
+    2015, the "current" year in every test that doesn't care about
+    bootstrapping itself.
+    """
     bare = os.path.join(tmpdir, "origin.git")
     sh(["git", "init", "--bare", "-b", "main", bare], cwd=tmpdir)
 
@@ -80,6 +90,12 @@ def make_origin(tmpdir, state):
         json.dump(state, f, indent=2, sort_keys=True)
         f.write("\n")
     sh(["git", "add", ".openhands.state"], cwd=seed)
+    for year in year_dirs:
+        year_dir = os.path.join(seed, year)
+        os.makedirs(year_dir, exist_ok=True)
+        with open(os.path.join(year_dir, ".gitkeep"), "w") as f:
+            f.write("")
+        sh(["git", "add", os.path.join(year, ".gitkeep")], cwd=seed)
     sh(["git", "commit", "-m", "seed state"], cwd=seed)
     sh(["git", "push", "origin", "main"], cwd=seed)
     return bare
@@ -292,6 +308,89 @@ def test_reclaim_rejected_when_branch_still_moving():
               tip != old_sha)
 
 
+def all_keys_for_year(year):
+    keys = []
+    for day in range(1, 26):
+        for part in ((1,) if day == 25 else (1, 2)):
+            keys.append(f"{year}/{day:02d}/{part}")
+    return keys
+
+
+def test_year_bootstrap_claim_race_and_integration():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Every other year fully accepted; 2015 hasn't even been
+        # bootstrapped yet (no 2015/ directory at all).
+        state = full_state_minus(all_keys_for_year(2015))
+        bare = make_origin(tmpdir, state, year_dirs=())
+        a = make_worker(tmpdir, bare, "workerA")
+        b = make_worker(tmpdir, bare, "workerB")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fa = pool.submit(run_claim, a)
+            fb = pool.submit(run_claim, b)
+            out_a, _ = fa.result()
+            out_b, _ = fb.result()
+
+        winners = [o for o in (out_a, out_b) if "kind=year_bootstrap" in o]
+        losers = [o for o in (out_a, out_b) if "NOTHING_AVAILABLE" in o]
+        check("exactly one worker wins the year-bootstrap race", len(winners) == 1,
+              f"out_a={out_a!r} out_b={out_b!r}")
+        check("the other sees NOTHING_AVAILABLE", len(losers) == 1)
+
+        winner_out = winners[0]
+        winner_dir = a if "branch=aoc/claim/2015/bootstrap" in out_a else b
+        branch = [l.split("=", 1)[1] for l in winner_out.splitlines()
+                  if l.startswith("branch=")][0]
+        check("winning branch is aoc/claim/2015/bootstrap",
+              branch == "aoc/claim/2015/bootstrap", branch)
+
+        # Simulate the actual bootstrap work: scaffold the year directory
+        # and commit the finished marker.
+        year_dir = os.path.join(winner_dir, "2015")
+        os.makedirs(year_dir, exist_ok=True)
+        with open(os.path.join(year_dir, "build.sbt"), "w") as f:
+            f.write("// scaffolded from 0000/\n")
+        sh(["git", "add", "2015/build.sbt"], cwd=winner_dir)
+        sh(["git", "commit", "-m", "2015: bootstrap from 0000/ template"], cwd=winner_dir)
+        sh(["git", "commit", "--allow-empty", "-m", "bootstrap: 2015 complete"], cwd=winner_dir)
+        sh(["git", "push", "origin", branch], cwd=winner_dir)
+
+        # A different worker's recovery scan should now find this finished,
+        # unmerged bootstrap branch before claiming anything new.
+        other_dir = b if winner_dir is a else a
+        sh(["git", "fetch", "origin"], cwd=other_dir)
+        sh(["git", "checkout", "main"], cwd=other_dir)
+        sh(["git", "reset", "--hard", "origin/main"], cwd=other_dir)
+        out_recover, _ = run_claim(other_dir)
+        check("recovery scan finds the finished bootstrap branch",
+              out_recover.strip() == f"RECOVER_BRANCH={branch}", out_recover)
+
+        before_state = json.loads(open(os.path.join(other_dir, ".openhands.state")).read())
+
+        result = subprocess.run([sys.executable, INTEGRATE_SCRIPT, "--branch", branch],
+                                 cwd=other_dir, capture_output=True, text=True)
+        check("integrating the bootstrap branch exits 0", result.returncode == 0,
+              result.stdout + result.stderr)
+
+        sh(["git", "fetch", "origin"], cwd=other_dir)
+        sh(["git", "checkout", "main"], cwd=other_dir)
+        sh(["git", "reset", "--hard", "origin/main"], cwd=other_dir)
+        check("2015/build.sbt now exists on main",
+              os.path.exists(os.path.join(other_dir, "2015", "build.sbt")))
+
+        after_state = json.loads(open(os.path.join(other_dir, ".openhands.state")).read())
+        check(".openhands.state is untouched by the bootstrap integration",
+              before_state == after_state, (before_state, after_state))
+
+        remaining = sh(["git", "branch", "-r", "--list", f"origin/{branch}"], cwd=other_dir)
+        check("the bootstrap claim branch was deleted after integration",
+              remaining.stdout.strip() == "")
+
+        out_next, _ = run_claim(other_dir)
+        check("the next claim moves on to 2015's part1-sweep",
+              "kind=normal_part" in out_next and "year=2015" in out_next, out_next)
+
+
 def test_integration_merges_and_upserts_state():
     with tempfile.TemporaryDirectory() as tmpdir:
         state = full_state_minus(["2015/01/1"])
@@ -337,6 +436,7 @@ def main():
     test_four_workers_five_candidates_no_duplicates()
     test_merge_conflict_leaves_main_and_branch_intact()
     test_reclaim_rejected_when_branch_still_moving()
+    test_year_bootstrap_claim_race_and_integration()
     test_integration_merges_and_upserts_state()
 
     print()
