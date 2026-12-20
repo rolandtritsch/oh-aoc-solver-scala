@@ -23,6 +23,11 @@ git repo (no network, no AOC_SESSION, no GH_TOKEN needed) to verify:
      onto the same branch -- the bootstrap files land in the same merge
      as the day-25 state key, and the following claim correctly moves on
      to the new year's part1-sweep.
+  10. Two concurrent integrate_part.py calls racing on the same
+      already-finished branch: the loser detects the branch is gone and
+      exits 0 as a clean no-op, instead of merging a stale local ref for
+      some unrelated branch (observed live: a wrong-but-empty claim
+      commit got merged in as a cosmetic duplicate parent).
 
 Usage: python3 tests/test_claim_protocol.py
 Exit 0 if every check passes, 1 otherwise (prints which failed).
@@ -368,6 +373,48 @@ def test_day25_claim_bootstraps_next_year_on_the_same_branch():
               "kind=normal_part" in out_next and "year=2016" in out_next, out_next)
 
 
+def test_duplicate_integration_of_same_branch_is_a_clean_noop():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Reproduces a race actually observed live: two concurrent runs'
+        # recovery scans both see the same finished-but-unmerged branch
+        # before either deletes it, and both call integrate_part.py on it.
+        state = full_state_minus(["2015/01/1"])
+        bare = make_origin(tmpdir, state)
+        a = make_worker(tmpdir, bare, "workerA")
+        b = make_worker(tmpdir, bare, "workerB")
+
+        out_a, _ = run_claim(a)
+        check("claim succeeded before integration race test",
+              "branch=aoc/claim/2015/01/1" in out_a, out_a)
+        sh(["git", "commit", "--allow-empty", "-m",
+            "submitted: 2015/01/1 accepted answer=42 source=submitted"], cwd=a)
+        sh(["git", "push", "origin", "aoc/claim/2015/01/1"], cwd=a)
+        sh(["git", "fetch", "origin"], cwd=b)
+
+        result_1 = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
+                                    "--branch", "aoc/claim/2015/01/1"],
+                                   cwd=a, capture_output=True, text=True)
+        check("first integrate_part.py call exits 0", result_1.returncode == 0,
+              result_1.stdout + result_1.stderr)
+
+        # workerB's view of the branch is now stale (it fetched before A
+        # deleted it) -- this is exactly the race: B still believes the
+        # branch exists and tries to integrate it too.
+        result_2 = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
+                                    "--branch", "aoc/claim/2015/01/1"],
+                                   cwd=b, capture_output=True, text=True)
+        check("second (racing) integrate_part.py call also exits 0 cleanly",
+              result_2.returncode == 0, result_2.stdout + result_2.stderr)
+        check("the second call reports a no-op, not a merge",
+              "nothing to do" in result_2.stdout, result_2.stdout)
+
+        sh(["git", "fetch", "origin"], cwd=b)
+        log = sh(["git", "log", "origin/main", "--oneline"], cwd=b).stdout
+        merge_count = sum(1 for line in log.splitlines() if "Merge 2015/01/1" in line)
+        check("exactly one merge commit for 2015/01/1 exists on main",
+              merge_count == 1, log)
+
+
 def test_integration_merges_and_upserts_state():
     with tempfile.TemporaryDirectory() as tmpdir:
         state = full_state_minus(["2015/01/1"])
@@ -414,6 +461,7 @@ def main():
     test_merge_conflict_leaves_main_and_branch_intact()
     test_reclaim_rejected_when_branch_still_moving()
     test_day25_claim_bootstraps_next_year_on_the_same_branch()
+    test_duplicate_integration_of_same_branch_is_a_clean_noop()
     test_integration_merges_and_upserts_state()
 
     print()
