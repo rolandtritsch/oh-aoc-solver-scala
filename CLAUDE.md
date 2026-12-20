@@ -99,36 +99,32 @@ work pattern already visible in this repo's git history from an earlier
 parallel effort.
 
 - **Claiming**: a part's lock is a branch `aoc/claim/<year>/<day2digit>/
-  <part>` (a year bootstrap's is `aoc/claim/<year>/bootstrap`). To claim it,
-  push an empty, timestamped marker commit to that branch name with no
-  existing remote ref — the push is atomic; losing the race means the ref
-  already exists, so try the next candidate.
-- **Phases, one year at a time**: `year-bootstrap` (only if `<year>/`
-  doesn't exist yet) → `part1-sweep` (all 25 days) → `part2-sweep`
+  <part>`. To claim it, push an empty, timestamped marker commit to that
+  branch name with no existing remote ref — the push is atomic; losing the
+  race means the ref already exists, so try the next candidate.
+- **Phases, one year at a time**: `part1-sweep` (all 25 days) → `part2-sweep`
   (days 1-24) → `day25-claim` (the 50th-star POST) → next year. A year's
-  phase is derived purely from what's `accepted` in `origin/main` plus
-  whether `<year>/` exists on disk — the next year never starts until this
-  one's `<year>/25/2` key is present, so there is no separate "advance to
-  next year" bookkeeping to get out of sync.
-- **A brand-new year is its own claimable unit of work, not something each
-  day's branch does for itself**: bootstrapping `<year>/` from `0000/`'s
-  template (and adding it to `.github/workflows/ci.yml`'s matrix — see
+  phase is derived purely from what's `accepted` in `origin/main` — the next
+  year never starts until this one's `<year>/25/2` key is present, so there
+  is no separate "advance to next year" bookkeeping to get out of sync.
+- **Day 25's claim is the year's one true single-worker checkpoint, so it
+  also carries the full-health-check and the next year's bootstrap**: it's
+  the only phase with exactly one candidate, so every concurrent run
+  computes the same phase and only one can ever hold that claim — nothing
+  else is doing anything else for this year at that moment. `aoc-workflow`
+  step 4a therefore runs the exact same `scalafmtCheckAll`/
+  `clean;compile;testOnly *`/`scalafixAll --check`/end-marker sequence
+  `scala3-aoc`'s own CI runs for that year (committing a `cleanup:` fix if
+  anything's broken — per-part `accepted` entries alone don't catch a later
+  day's change regressing an earlier one), and step 4c — only once the star
+  is actually confirmed claimed — bootstraps `<year + 1>/` from `0000/`'s
+  template (and adds it to `.github/workflows/ci.yml`'s matrix — see
   `scala3-aoc/AGENTS.md`'s bootstrap note, which exists because 2019 was
-  once missed) happens on a single `aoc/claim/<year>/bootstrap` branch,
-  claimed and integrated the same way as any part. Without this, several
-  workers racing to claim the new year's first few days in parallel would
-  each independently scaffold a duplicate copy of the year project,
-  producing a merge conflict on every bootstrap file for every day after
-  the first to integrate.
-- **Day 25's claim is also the year's one full-health-check gate**: before
-  POSTing the 50th-star claim, `aoc-workflow` step 4a runs the exact same
-  `scalafmtCheckAll`/`clean;compile;testOnly *`/`scalafixAll --check`/
-  end-marker sequence `scala3-aoc`'s own CI runs for that year, and commits
-  a `cleanup:` fix on the claim branch if anything's broken — per-part
-  `accepted` entries alone don't catch a later day's change regressing an
-  earlier one (e.g. a shared `util` edit), so this is the only point that
-  actually confirms the full year still passes its own CI before it's
-  declared done.
+  once missed) on the *same* branch, if it doesn't exist yet. Riding this on
+  the day-25 claim rather than inventing a separate "year bootstrap" claim
+  phase costs nothing extra in coordination: the single-candidate property
+  already guarantees no other worker could be scaffolding the same year
+  concurrently, so there's nothing left to race.
 - **Staleness**: a claim branch untouched for more than 45 minutes (1.5x the
   run timeout) is reclaimable via `--force-with-lease`, which only succeeds
   if the branch truly hasn't moved — a worker that's just slow, not dead,
@@ -140,12 +136,15 @@ parallel effort.
   touches it.
 - **Crash recovery**: after a successful submission, the worker commits a
   `submitted: <year>/<day>/<part> accepted answer=<value> source=<value>`
-  marker on its own claim branch *before* attempting to merge (a finished
-  year bootstrap uses `bootstrap: <year> complete` instead). Every run's
-  first action is scanning remote claim branches for an unmerged finished
-  marker and integrating that before claiming anything new — this is how a
-  crash between "finished" and "merged" gets picked up by a later run
-  instead of silently losing the work.
+  marker on its own claim branch *before* attempting to merge — for a
+  day-25 claim, this happens after step 4b but before step 4c's bootstrap
+  work, and the branch isn't pushed until 4c is also done, so a crash
+  during 4c just leaves the claim branch unpushed (nothing to recover;
+  the next run reclaims it once stale) rather than a half-integrated
+  bootstrap. Every run's first action is scanning remote claim branches for
+  an unmerged `submitted:` marker and integrating that before claiming
+  anything new — this is how a crash between "pushed" and "merged" gets
+  picked up by a later run instead of silently losing the work.
 
 ## The `.openhands.state` schema
 

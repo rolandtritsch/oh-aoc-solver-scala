@@ -36,16 +36,18 @@ def detect_phase(state):
     (day, part) ints, or (None, "DONE", []) once every year 2015-2025 is
     fully done (including its day-25 claim).
 
-    "year-bootstrap" has an empty candidate list -- it's a single,
-    year-scoped unit of work (claimed and branched by year alone, not by
-    day/part), handled specially by claim_next_part.py.
+    Assumes the current year's YYYY/ project already exists: bootstrapping
+    the *next* year is folded into the current year's day-25 claim (see
+    aoc-workflow SKILL.md's Day 25 claim step) rather than being a phase or
+    candidate of its own -- day25-claim is already a natural single-worker
+    checkpoint (exactly one candidate, so only one run can ever hold it),
+    so there's nothing left to race by doing the next year's bootstrap
+    there instead of inventing separate claim machinery for it.
     """
     accepted = accepted_set(state)
     for year in YEARS:
         if f"{year}/25/2" in accepted:
             continue  # this year is fully done, keep looking at later years
-        if not os.path.isdir(str(year)):
-            return year, "year-bootstrap", []
         part1_missing = [d for d in range(1, 26) if f"{year}/{d:02d}/1" not in accepted]
         if part1_missing:
             return year, "part1-sweep", [(d, 1) for d in part1_missing]
@@ -58,10 +60,6 @@ def detect_phase(state):
 
 def branch_name(year, day, part):
     return f"aoc/claim/{year}/{day:02d}/{part}"
-
-
-def bootstrap_branch_name(year):
-    return f"aoc/claim/{year}/bootstrap"
 
 
 def state_key(year, day, part):

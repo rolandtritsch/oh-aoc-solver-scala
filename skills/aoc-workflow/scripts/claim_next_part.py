@@ -11,20 +11,17 @@ Prints one of:
   NOTHING_AVAILABLE             -- current phase has candidates, but every
                                     one is already claimed by another
                                     in-flight worker; not an error
-  RECOVER_BRANCH=<branch>       -- a previous worker finished its unit of
-                                    work (a part, a bootstrap) but crashed
-                                    before merging it; run integrate_part.py
-                                    on it now instead of claiming new work
-  year=... kind=year_bootstrap branch=...
-                                    -- this year's YYYY/ project doesn't
-                                    exist yet; bootstrap it from 0000/ on
-                                    the printed branch (and add it to
-                                    .github/workflows/ci.yml's matrix)
+  RECOVER_BRANCH=<branch>       -- a previous worker finished solving+
+                                    submitting this part but crashed before
+                                    merging it; run integrate_part.py on it
+                                    now instead of claiming new work
   year=... day=... part=... branch=... kind=normal_part|day25_claim
   problem_exists=... input_exists=... code_exists=... confirmed_answer_cached=...
                                     -- a part was freshly claimed; proceed
                                     with gather/solve/submit (or
-                                    claim_day25.py) on the printed branch
+                                    claim_day25.py, which also bootstraps
+                                    next year if needed) on the printed
+                                    branch
 
 Exit code 1 only for DONE (matches the old next_unsolved.py contract);
 0 otherwise, including NOTHING_AVAILABLE and RECOVER_BRANCH.
@@ -38,7 +35,6 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(__file__))
 from aoc_claims import (  # noqa: E402
     STALE_AFTER_SECONDS,
-    bootstrap_branch_name,
     branch_name,
     detect_phase,
     load_state,
@@ -49,7 +45,6 @@ from aoc_claims import (  # noqa: E402
 )
 
 WORKER_ID = os.environ.get("AUTOMATION_RUN_ID") or str(uuid.uuid4())
-FINISHED_MARKER_PREFIXES = ("submitted: ", "bootstrap: ")
 
 
 def _fetch_claim_branches():
@@ -69,28 +64,24 @@ def _is_merged(branch):
     return ok
 
 
-def _has_finished_marker(branch):
-    """A 'submitted: ...' (part) or 'bootstrap: ... complete' (year
-    bootstrap) commit subject means this branch's work is done and only
-    needs integrating.
-    """
+def _has_submitted_marker(branch):
     ok, result = run_ok(["git", "log", f"origin/{branch}", "--format=%s"])
     if not ok:
         return False
-    return any(line.startswith(FINISHED_MARKER_PREFIXES) for line in result.stdout.splitlines())
+    return any(line.startswith("submitted: ") for line in result.stdout.splitlines())
 
 
 def _check_recovery():
-    """A branch whose work is finished but not yet merged into main is this
-    run's top priority -- finish integrating it before claiming anything
-    new. A merged-but-not-yet-deleted branch is just cleanup debris from a
-    prior partial failure; delete it quietly.
+    """A branch that's finished solving (has a 'submitted:' marker) but not
+    yet merged into main is this run's top priority -- finish integrating it
+    before claiming anything new. A merged-but-not-yet-deleted branch is just
+    cleanup debris from a prior partial failure; delete it quietly.
     """
     for branch in _remote_claim_branches():
         if _is_merged(branch):
             run_ok(["git", "push", "origin", "--delete", branch])
             continue
-        if _has_finished_marker(branch):
+        if _has_submitted_marker(branch):
             return branch
     return None
 
@@ -116,16 +107,16 @@ def _claim_commit_timestamp(remote_ref):
     return None
 
 
-def _claim_commit_message(label, reclaim_of=None):
-    header = f"claim: {label}"
+def _claim_commit_message(year, day, part, reclaim_of=None):
+    header = f"claim: {year}/{day:02d}/{part}"
     if reclaim_of:
         header += f" (reclaim of stale {reclaim_of[:7]})"
     return f"{header}\n\nclaimed_at: {utcnow_iso()}\nworker: {WORKER_ID}\n"
 
 
-def _attempt_fresh_claim(branch, label):
+def _attempt_fresh_claim(branch, year, day, part):
     run(["git", "checkout", "-B", branch, "origin/main"])
-    run(["git", "commit", "--allow-empty", "-m", _claim_commit_message(label)])
+    run(["git", "commit", "--allow-empty", "-m", _claim_commit_message(year, day, part)])
     pushed, _ = run_ok(["git", "push", "origin", f"{branch}:refs/heads/{branch}"])
     if not pushed:
         run_ok(["git", "checkout", "main"])
@@ -133,14 +124,14 @@ def _attempt_fresh_claim(branch, label):
     return pushed
 
 
-def _attempt_reclaim(branch, label):
+def _attempt_reclaim(branch, year, day, part):
     ok, result = run_ok(["git", "rev-parse", f"origin/{branch}"])
     if not ok:
         return False
     old_sha = result.stdout.strip()
     run(["git", "checkout", "-B", branch, "origin/main"])
     run(["git", "commit", "--allow-empty", "-m",
-         _claim_commit_message(label, reclaim_of=old_sha)])
+         _claim_commit_message(year, day, part, reclaim_of=old_sha)])
     pushed, _ = run_ok(["git", "push", "origin",
                          f"{branch}:refs/heads/{branch}",
                          f"--force-with-lease={branch}:{old_sha}"])
@@ -148,24 +139,6 @@ def _attempt_reclaim(branch, label):
         run_ok(["git", "checkout", "main"])
         run_ok(["git", "branch", "-D", branch])
     return pushed
-
-
-def _try_claim_or_reclaim(branch, label, now):
-    """Shared by the year-bootstrap single-candidate case and the normal
-    per-day/part candidate loop: attempt a fresh claim, or (if already
-    claimed) a stale reclaim. Returns True on success.
-    """
-    exists, _ = run_ok(["git", "rev-parse", "--verify", "--quiet", f"origin/{branch}"])
-    if not exists:
-        return _attempt_fresh_claim(branch, label)
-
-    claimed_at = _claim_commit_timestamp(f"origin/{branch}")
-    if claimed_at is None:
-        return False  # can't determine age -- treat conservatively as still live
-    age = (now - claimed_at).total_seconds()
-    if age <= STALE_AFTER_SECONDS:
-        return False  # still legitimately in flight
-    return _attempt_reclaim(branch, label)
 
 
 def _print_claimed(year, day, part, branch, kind):
@@ -199,25 +172,31 @@ def main():
         print("DONE")
         return 1
 
+    random.shuffle(candidates)
     now = datetime.now(timezone.utc)
 
-    if phase == "year-bootstrap":
-        branch = bootstrap_branch_name(year)
-        if _try_claim_or_reclaim(branch, f"{year} bootstrap", now):
-            print(f"year={year}")
-            print("kind=year_bootstrap")
-            print(f"branch={branch}")
-            return 0
-        print(f"NOTHING_AVAILABLE year={year} phase={phase}")
-        return 0
-
-    random.shuffle(candidates)
     for day, part in candidates:
         branch = branch_name(year, day, part)
+        exists, _ = run_ok(["git", "rev-parse", "--verify", "--quiet", f"origin/{branch}"])
         kind = "day25_claim" if (day == 25 and part == 2) else "normal_part"
-        if _try_claim_or_reclaim(branch, f"{year}/{day:02d}/{part}", now):
+
+        if not exists:
+            if _attempt_fresh_claim(branch, year, day, part):
+                _print_claimed(year, day, part, branch, kind)
+                return 0
+            continue
+
+        claimed_at = _claim_commit_timestamp(f"origin/{branch}")
+        if claimed_at is None:
+            # Can't determine age -- treat conservatively as still live.
+            continue
+        age = (now - claimed_at).total_seconds()
+        if age <= STALE_AFTER_SECONDS:
+            continue  # still legitimately in flight
+        if _attempt_reclaim(branch, year, day, part):
             _print_claimed(year, day, part, branch, kind)
             return 0
+        # lease rejected -- the original worker is still alive after all
 
     print(f"NOTHING_AVAILABLE year={year} phase={phase}")
     return 0

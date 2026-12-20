@@ -25,14 +25,14 @@ Concretely, for year `YYYY` day `NN` part `P`:
 1. The problem statement is at `YYYY/problems/DayNNProblem.txt` and the
    personal input at `YYYY/src/main/resources/inputs/DayNN.txt` (from
    `aoc-gather` — run it first if either is missing).
-2. `YYYY/` itself always exists by the time you're solving a day — `aoc-
-   workflow`'s claim protocol bootstraps a brand-new year as its own
-   dedicated unit of work (see its "Year bootstrap" step) before any day's
-   part1 can be claimed. If `YYYY/src/main/scala/aocYYYY/dayNN/` doesn't
-   exist yet (this day's first part), create it following the `0000`
-   template's shape (`Part1.scala`, `Part2.scala`, `ReadFile.scala`, plus
-   any day-local helpers) — do not copy `0000`'s actual Day00 logic, only
-   its structure.
+2. `YYYY/` itself always exists by the time you're solving a day — a
+   brand-new year is bootstrapped from `0000/`'s template as part of the
+   *previous* year's day-25 claim (see `aoc-workflow` SKILL.md's Day 25
+   claim step), before any day's part1 of the new year can be claimed. If
+   `YYYY/src/main/scala/aocYYYY/dayNN/` doesn't exist yet (this day's first
+   part), create it following the `0000` template's shape (`Part1.scala`,
+   `Part2.scala`, `ReadFile.scala`, plus any day-local helpers) — do not
+   copy `0000`'s actual Day00 logic, only its structure.
 3. Implement `PartP.scala`'s pure function; wire it into `Main.scala` if not
    already wired.
 4. Add/extend tests under `YYYY/src/test/scala/aocYYYY/dayNN/` covering the

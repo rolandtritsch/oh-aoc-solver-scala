@@ -32,15 +32,12 @@ flowchart TD
     B -- no --> C[aoc-build-state: full reconciliation scan]
     C --> D[claim_next_part.py]
     B -- yes --> D
-    D --> E{"unmerged finished-marker<br/>branch found?"}
+    D --> E{"unmerged 'submitted:'<br/>branch found?"}
     E -- yes --> F[integrate_part.py on that branch]
     F --> Z[Stop]
     E -- no --> G{claim a candidate<br/>for the current phase}
     G -- DONE --> Z
     G -- NOTHING_AVAILABLE --> Z
-    G -- claimed, kind=year_bootstrap --> R["bootstrap YYYY/ from 0000/<br/>+ add to ci.yml matrix"]
-    R --> S["commit 'bootstrap:' marker"]
-    S --> N
     G -- claimed, kind=normal_part --> H[gather / solve / submit]
     H --> I{aoc-submit exit code}
     I -- "0 accepted" --> J["commit 'submitted:' marker"]
@@ -49,7 +46,8 @@ flowchart TD
     J --> N[integrate_part.py]
     G -- claimed, kind=day25_claim --> O[full-year verification<br/>+ cleanup commit if needed]
     O --> P[claim_day25.py]
-    P -- "0 confirmed" --> J
+    P -- "0 confirmed" --> T["bootstrap YYYY+1/ from 0000/<br/>+ add to ci.yml, if needed"]
+    T --> J
     P -- "1 not complete" --> Q[re-check against fresh main;<br/>retry once or delete claim]
     N --> Z
     K --> Z
@@ -63,16 +61,14 @@ claiming work inside it at once:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> yearBootstrap: new current year,<br/>YYYY/ doesn't exist yet
-    [*] --> part1Sweep: new current year,<br/>YYYY/ already exists
-    yearBootstrap --> part1Sweep: YYYY/ scaffolded<br/>from 0000/ + added to ci.yml
+    [*] --> part1Sweep: earliest year with<br/>an unaccepted part
     part1Sweep --> part1Sweep: claim + solve one day's part1
     part1Sweep --> part2Sweep: every day 1-25 part1 accepted
     part2Sweep --> part2Sweep: claim + solve one day's part2
     part2Sweep --> day25Claim: every day 1-24 part2 accepted
-    day25Claim --> day25Claim: verification fix-up, or a<br/>not-yet-landed part2 retry
-    day25Claim --> yearDone: year/25/2 accepted
-    yearDone --> [*]: next year becomes current
+    day25Claim --> day25Claim: verification fix-up, or a<br/>not-yet-landed retry
+    day25Claim --> yearDone: year/25/2 accepted<br/>(+ next year bootstrapped<br/>from 0000/, if needed)
+    yearDone --> part1Sweep: next year becomes current
     yearDone --> [*]: 2025 done — DONE
 ```
 
