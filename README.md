@@ -5,9 +5,13 @@ A git-tracked configuration repo for an OpenHands "agent profile" (the
 [scala3-aoc][] repository. Several conversations of this profile run
 concurrently, each claiming one part at a time via a git-branch
 compare-and-swap protocol (no external lock service) — see [CLAUDE.md][]'s
-"parallel claim protocol" section for exactly how. Pushed to the live
-`openhands.tritsch.org` instance via its REST API with `scripts/apply.sh` —
-this repo contains no application code or infrastructure of its own.
+"parallel claim protocol" section for exactly how. The agent profile, skills,
+and secrets here are pushed to the live `openhands.tritsch.org` instance via
+its REST API with `scripts/apply.sh`; the daily cron automation itself lives
+in a separate repo, [oh-aoc-solver-scala-automation][], synced natively via
+OpenHands' own Git Sync — see this file's "Automation" section below for why
+it's split out. This repo contains no application code or infrastructure of
+its own.
 
 Mirrors the shape of [OS.OpenHands.Config][] (a sibling instance's config
 repo) and borrows both the state-management and parallel-branch lessons from
@@ -19,6 +23,7 @@ git itself as the only coordination mechanism between concurrent runs.
 [scala3-aoc]: ../scala3-aoc
 [OS.OpenHands.Config]: ../../Work/transit9/OS.OpenHands.Config
 [pcc-aoc-solver-scala]: ../pcc-aoc-solver-scala
+[oh-aoc-solver-scala-automation]: ../oh-aoc-solver-scala-automation
 [CLAUDE.md]: CLAUDE.md
 
 ## How it works
@@ -96,10 +101,25 @@ export AOC_SESSION=<aoc session cookie>
 ```
 
 This pushes, in order: the `aoc-solver` agent profile, all 5 skills
-(installed by having the instance `git clone` this repo), the
-`aoc-solver-daily` cron automation, and the two secrets above. Safe to
-re-run — it only ever creates/updates, never deletes (deleting a file here
-does **not** remove it from the live instance).
+(installed by having the instance `git clone` this repo), and the two
+secrets above. Safe to re-run — it only ever creates/updates, never deletes
+(deleting a file here does **not** remove it from the live instance).
+
+## Automation
+
+The `aoc-solver-daily` cron automation (`*/15 * * * *` UTC) is **not**
+pushed by `apply.sh` — it's managed via OpenHands' native Git Sync, pointed
+at the dedicated [oh-aoc-solver-scala-automation][] repo instead of this
+one. Git Sync only covers automation definitions (not agent profiles or
+skills, which have no native git-sync equivalent yet), and OpenHands' own
+docs recommend a dedicated sync repo per backend rather than reusing a
+codebase repo — hence the split rather than adding an `automations/`
+directory back here. To change the schedule, prompt, or trigger, edit
+`automation.yaml` in that repo (via PR) and let Git Sync pull it in, or use
+the OpenHands Canvas UI directly and let Git Sync push the change back out.
+
+See [oh-aoc-solver-scala-automation][]'s own README.md and CLAUDE.md for the
+Git Sync setup and sync format itself.
 
 ### Troubleshooting: `apply.sh` hangs or every call times out
 
@@ -134,7 +154,7 @@ Before the schedule takes over, build `scala3-aoc/.openhands.state` once by
 asking the `aoc-solver` profile (via a manual conversation, or by
 dispatching the `aoc-solver-daily` automation once by hand) to run the
 `aoc-build-state` skill. After that, the automation (`*/15 * * * *` UTC, see
-`automations/aoc-solver-daily.json`) picks up — each tick claims and solves
+[oh-aoc-solver-scala-automation][]) picks up — each tick claims and solves
 one part, with up to `AUTOMATION_MAX_CONCURRENT_RUNS` ticks (see
 `pulumi-openhands/src/compute.py`) in flight at once.
 

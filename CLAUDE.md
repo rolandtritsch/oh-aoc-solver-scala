@@ -20,8 +20,6 @@ oh-aoc-solver-scala/
 │   ├── aoc-gather/            # fetch statement + input + (if accepted) confirmed answer
 │   ├── aoc-solve/             # from-first-principles Scala implementation
 │   └── aoc-submit/            # submit, or compare against an already-accepted answer
-├── automations/
-│   └── aoc-solver-daily.json  # cron trigger; apply.sh creates it if missing, else updates
 ├── secrets/
 │   └── aoc-solver.md          # docs only -- GH_TOKEN / AOC_SESSION purpose/rotation, no values
 ├── scripts/
@@ -29,6 +27,14 @@ oh-aoc-solver-scala/
 └── tests/
     └── test_claim_protocol.py  # credential-free race/reclaim/integration checks against a scratch repo
 ```
+
+The daily cron automation (`aoc-solver-daily`) is deliberately **not** in
+this repo — it lives in the sibling [oh-aoc-solver-scala-automation][] repo
+and is managed via OpenHands' native Git Sync rather than `apply.sh`, since
+Git Sync expects/creates its own dedicated sync repo per backend. See that
+repo's CLAUDE.md for its `automation.yaml` layout.
+
+[oh-aoc-solver-scala-automation]: ../oh-aoc-solver-scala-automation
 
 ## Why this instance's schema differs from OS.OpenHands.Config's
 
@@ -50,9 +56,9 @@ newer:
   `POST /api/automation/v1/preset/prompt` (a `CreatePromptAutomationRequest`:
   name/prompt/trigger/agent_profile_id/timeout, no tarball needed) — the
   "create once via the Canvas UI" workaround `OS.OpenHands.Config` documents
-  doesn't apply here. `apply.sh` creates if the name isn't found via
-  `GET /api/automation/v1?limit=100` (response key is `automations`, not
-  `items`), otherwise `PATCH`es `/api/automation/v1/{id}`.
+  doesn't apply here. `apply.sh` no longer calls this itself (the automation
+  moved to Git Sync, see above) — kept as a schema note, since it's still
+  what Git Sync's own export/import round-trips against under the hood.
 
 Re-confirm both schemas via their respective `/openapi.json` before trusting
 this doc if the instance has been upgraded since — same warning
@@ -83,8 +89,9 @@ this doc if the instance has been upgraded since — same warning
   them here; `skills/aoc-solve/SKILL.md` just points at it. This now
   includes the `Main.scala` ordered-insertion convention that keeps
   concurrent integrations from conflicting.
-- Schedule/cadence/concurrency: `automations/aoc-solver-daily.json`'s
-  `trigger.schedule` (cron, currently every 15 minutes) and
+- Schedule/cadence: `automation.yaml`'s `trigger.schedule` (cron, currently
+  every 15 minutes) in [oh-aoc-solver-scala-automation][], edited via PR
+  there and pulled in by Git Sync — not in this repo. Concurrency:
   `AUTOMATION_MAX_CONCURRENT_RUNS` on the shared instance
   (`pulumi-openhands/src/compute.py`, currently 4) — this is what actually
   bounds how many `aoc-workflow` runs can be in flight at once; the git
