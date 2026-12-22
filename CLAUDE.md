@@ -16,7 +16,7 @@ oh-aoc-solver-scala/
 │   │       ├── aoc_claims.py         # shared helpers: phase detection, state upsert, git wrappers
 │   │       ├── claim_next_part.py    # claims one unit of work via git-branch compare-and-swap
 │   │       └── integrate_part.py     # the one serialized merge+state-upsert chokepoint
-│   ├── aoc-build-state/       # full 2015-2025 reconciliation scan, run once (or after state loss)
+│   ├── aoc-build-state/       # full 2015-onward reconciliation scan (year range and each year's day-count both discovered, not hardcoded), run once (or after state loss)
 │   ├── aoc-gather/            # fetch statement + input + (if accepted) confirmed answer
 │   ├── aoc-solve/             # from-first-principles Scala implementation
 │   └── aoc-submit/            # submit, or compare against an already-accepted answer
@@ -110,7 +110,16 @@ this doc if the instance has been upgraded since — same warning
   (`pulumi-openhands/src/compute.py`, currently 4) — this is what actually
   bounds how many `aoc-workflow` runs can be in flight at once; the git
   claim protocol below is what keeps them from duplicating or corrupting
-  each other's work at any concurrency level.
+  each other's work at any concurrency level. Pausing/resuming the whole
+  automation (used when there's no next year to process yet) is a separate,
+  real mechanism confirmed against this instance's live schema:
+  `PATCH /api/automation/v1/<automation_id>` with `{"state": "INACTIVE"}` /
+  `{"state": "ACTIVE"}` — not the `enabled` field, which is deprecated.
+- The `aoc-no-next-year` GitHub label (used by `aoc-workflow`'s notify step
+  to avoid opening duplicate issues) must exist on this repo before that
+  step can work: `gh label create aoc-no-next-year --repo
+  rolandtritsch/oh-aoc-solver-scala` — a one-time manual setup, not part of
+  any automated run.
 - `apply.sh` hanging or timing out on every call: almost always your
   current IP isn't on the instance's security-group allowlist — see
   [README.md][]'s "Apply" section for the fix (it lives in
@@ -133,29 +142,43 @@ parallel effort.
   <part>`. To claim it, push an empty, timestamped marker commit to that
   branch name with no existing remote ref — the push is atomic; losing the
   race means the ref already exists, so try the next candidate.
-- **Phases, one year at a time**: `part1-sweep` (all 25 days) → `part2-sweep`
-  (days 1-24) → `day25-claim` (the 50th-star POST) → next year. A year's
-  phase is derived purely from what's `accepted` in `origin/main` — the next
-  year never starts until this one's `<year>/25/2` key is present, so there
-  is no separate "advance to next year" bookkeeping to get out of sync.
-- **Day 25's claim is the year's one true single-worker checkpoint, so it
-  also carries the full-health-check and the next year's bootstrap**: it's
-  the only phase with exactly one candidate, so every concurrent run
-  computes the same phase and only one can ever hold that claim — nothing
-  else is doing anything else for this year at that moment. `aoc-workflow`
-  step 4a therefore runs the exact same `scalafmtCheckAll`/
-  `clean;compile;testOnly *`/`scalafixAll --check`/end-marker sequence
-  `scala3-aoc`'s own CI runs for that year (committing a `cleanup:` fix if
-  anything's broken — per-part `accepted` entries alone don't catch a later
-  day's change regressing an earlier one), and step 4c — only once the star
-  is actually confirmed claimed — bootstraps `<year + 1>/` from `0000/`'s
-  template (and adds it to `.github/workflows/ci.yml`'s matrix — see
-  `scala3-aoc/AGENTS.md`'s bootstrap note, which exists because 2019 was
-  once missed) on the *same* branch, if it doesn't exist yet. Riding this on
-  the day-25 claim rather than inventing a separate "year bootstrap" claim
-  phase costs nothing extra in coordination: the single-candidate property
-  already guarantees no other worker could be scaffolding the same year
-  concurrently, so there's nothing left to race.
+- **Phases, one year at a time**: `part1-sweep` (all of the year's days) →
+  `part2-sweep` (all but the last day) → `last-day-claim` (the free-star
+  POST for whichever day is numerically last — normally 25, but shorter for
+  some years, e.g. 2025's 12; see `aoc_claims.py`'s `days_in_year`) → next
+  year. A year's phase is derived purely from what's `accepted` in
+  `origin/main` — the next year never starts until this one's last-day `2`
+  key is present, so there is no separate "advance to next year" bookkeeping
+  to get out of sync.
+- **The last-day claim is the year's one true single-worker checkpoint, so
+  it also carries the full-health-check**: it's the only phase with exactly
+  one candidate, so every concurrent run computes the same phase and only
+  one can ever hold that claim — nothing else is doing anything else for
+  this year at that moment. `aoc-workflow` step 4a therefore runs the exact
+  same `scalafmtCheckAll`/`clean;compile;testOnly *`/`scalafixAll --check`/
+  end-marker sequence `scala3-aoc`'s own CI runs for that year (committing a
+  `cleanup:` fix if anything's broken — per-part `accepted` entries alone
+  don't catch a later day's change regressing an earlier one).
+- **Bootstrapping the next year is its own `year-probe-claim` phase**, not
+  folded into the last-day claim: once every known year is fully done, this
+  single-candidate phase probes whether `<year + 1>` is actually published
+  on adventofcode.com (`probe_next_year.py`) before deciding what to do.
+  This is a deliberate split from the earlier design (which rode the
+  bootstrap on the prior year's last-day claim) — a standalone phase also
+  runs while the system is otherwise idle, which the old design couldn't
+  do, and that's required for the pause/notify behavior below to make sense
+  at all. If the probe finds the year published, it bootstraps `<year + 1>/`
+  from `0000/`'s template (and adds it to `.github/workflows/ci.yml`'s
+  matrix — see `scala3-aoc/AGENTS.md`'s bootstrap note, which exists because
+  2019 was once missed) on the claimed branch. If not (HTTP 404), it records
+  that in state, opens a GitHub issue assigned to Roland (idempotent via the
+  `aoc-no-next-year` label), and pauses the automation itself
+  (`PATCH /api/automation/v1/<id>` with `{"state": "INACTIVE"}` — the
+  confirmed, supported field on this instance; `enabled` is deprecated, do
+  not use it). See `aoc-workflow` SKILL.md's step 4d for the exact sequence.
+  Since the automation is paused at that point, there's no need to keep
+  re-probing on a timer — the next probe only happens after a human
+  re-enables it.
 - **Staleness**: a claim branch untouched for more than 45 minutes (1.5x the
   run timeout) is reclaimable via `--force-with-lease`, which only succeeds
   if the branch truly hasn't moved — a worker that's just slow, not dead,
@@ -167,15 +190,15 @@ parallel effort.
   touches it.
 - **Crash recovery**: after a successful submission, the worker commits a
   `submitted: <year>/<day>/<part> accepted answer=<value> source=<value>`
-  marker on its own claim branch *before* attempting to merge — for a
-  day-25 claim, this happens after step 4b but before step 4c's bootstrap
-  work, and the branch isn't pushed until 4c is also done, so a crash
-  during 4c just leaves the claim branch unpushed (nothing to recover;
-  the next run reclaims it once stale) rather than a half-integrated
-  bootstrap. Every run's first action is scanning remote claim branches for
-  an unmerged `submitted:` marker and integrating that before claiming
-  anything new — this is how a crash between "pushed" and "merged" gets
-  picked up by a later run instead of silently losing the work.
+  marker on its own claim branch *before* attempting to merge. A
+  year-probe-claim branch instead carries `year_bootstrapped: <year>` (a
+  fresh year was published and scaffolded) or `year_probe: <year>
+  exists=false` (nothing published yet) — `integrate_part.py` recognizes all
+  three marker kinds and upserts the matching part of `.openhands.state`
+  (see below). Every run's first action is scanning remote claim branches
+  for an unmerged marker of any of these kinds and integrating that before
+  claiming anything new — this is how a crash between "pushed" and "merged"
+  gets picked up by a later run instead of silently losing the work.
 
 ## The `.openhands.state` schema
 
@@ -185,8 +208,19 @@ repo's older, unrelated `.aoc/progress.json` from the hibernated
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "updated_at": "2026-12-19T00:00:00Z",
+  "years": {
+    "2025": {
+      "day_count": 12,
+      "day_count_confirmed_at": "2026-12-19T00:00:00Z"
+    }
+  },
+  "next_year_probe": {
+    "year": 2026,
+    "exists": false,
+    "checked_at": "2026-12-19T00:00:00Z"
+  },
   "parts": {
     "2018/22/1": {
       "status": "accepted",
@@ -198,28 +232,49 @@ repo's older, unrelated `.aoc/progress.json` from the hibernated
 }
 ```
 
-Only `accepted` parts ever get an entry — this mirrors `.aoc/progress.json`'s
-own design, which the earlier company's `AGENTS.md` retrospective singles
-out as the one part of that design worth keeping even for a single
-sequential agent: never trust a cached "in progress" cursor, recompute from
-the repository (and, lazily, the live site) every time. Key format is
-`"<year>/<zero-padded day>/<part>"`. **Day 25 has no second puzzle** on
-adventofcode.com — `build_state.py` and `aoc_claims.py`'s `detect_phase`
-both treat it specially (no day-25 entry in `part2-sweep`; it's its own
-`day25-claim` phase instead); keep that special case if you touch either.
+Only `accepted` parts ever get an entry in `parts` — this mirrors
+`.aoc/progress.json`'s own design, which the earlier company's `AGENTS.md`
+retrospective singles out as the one part of that design worth keeping even
+for a single sequential agent: never trust a cached "in progress" cursor,
+recompute from the repository (and, lazily, the live site) every time. Key
+format is `"<year>/<zero-padded day>/<part>"`.
 
-The site does **not** auto-grant the 50th star once you hold the other 49 —
-confirmed by the user. This project's first guess (zero action needed) was
-wrong. The day page shows a real form (`action="25/answer"`,
-`level=2`/`answer=0`) that must actually be submitted, so `aoc-workflow`
-submits exactly that via `aoc-submit/scripts/claim_day25.py` right after
-`<year>/25/1` is accepted, and records the result as `"<year>/25/2"` in
-state — treat that key's presence as the actual evidence the year is fully
-done, not an assumption from day 25 part 1 alone. Under parallel execution
-this claim is its own `day25-claim` phase (see above), only offered once
-every other part of the year is accepted — never assumed automatic from
-day 25 part 1 finishing, since under concurrency it may finish well before
-the other 24 days' part 2s do.
+`years.<year>.day_count` is only written once a 404 proves a year is
+shorter than the default 25 (e.g. 2025) — a normal-length year never gets
+an entry; `aoc_claims.py`'s `days_in_year()` defaults a missing entry to 25.
+A year also gets an (initially empty) `years.<year>` entry the moment it's
+bootstrapped, before any day-count or part is known, specifically so
+`known_years()` sees it immediately — `known_years()`/`detect_phase()` are
+both purely state-derived (no filesystem or network access), so a
+freshly-bootstrapped year would otherwise be invisible to phase detection
+until its first part got accepted. `next_year_probe` is a single record
+(only the next unprocessed year is ever probed) — mainly an audit trail of
+the last probe result, since the automation pauses itself after a negative
+probe (see above) rather than needing a reprobe-debounce window.
+
+**The year's last day has no second puzzle** on adventofcode.com —
+`build_state.py` and `aoc_claims.py`'s `detect_phase` both treat it
+specially (no last-day entry in `part2-sweep`; it's its own
+`last-day-claim` phase instead); keep that special case if you touch
+either, and keep in mind "last day" means `days_in_year(year, state)`, not
+a hardcoded `25`.
+
+The site does **not** auto-grant the final star once you hold the others —
+confirmed by the user (for normal 25-day years). This project's first guess
+(zero action needed) was wrong. The day page shows a real form
+(`action="<day>/answer"`, `level=2`/`answer=0`) that must actually be
+submitted, so `aoc-workflow` submits exactly that via
+`aoc-submit/scripts/claim_last_day.py` right after `<year>/<lastday>/1` is
+accepted, and records the result as `"<year>/<lastday>/2"` in state — treat
+that key's presence as the actual evidence the year is fully done, not an
+assumption from the last day's part 1 alone. Under parallel execution this
+claim is its own `last-day-claim` phase (see above), only offered once
+every other part of the year is accepted — never assumed automatic from the
+last day's part 1 finishing, since under concurrency it may finish well
+before the other days' part 2s do. **Whether a short year's actual last day
+exposes the same free-claim form is unverified** — see
+`claim_last_day.py`'s docstring; treat a failure there as a hard stop the
+first time it's tried against a short year, not a silent fallback.
 
 ## Verifying changes
 

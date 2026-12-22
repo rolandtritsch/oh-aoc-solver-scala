@@ -7,7 +7,9 @@ origin/main (aoc-workflow's step 0 does this). Requires push access (the
 credential helper configured in that same step).
 
 Prints one of:
-  DONE                          -- every year 2015-2025 is fully accepted
+  DONE                          -- every known year is fully accepted and
+                                    the next-year probe already confirmed
+                                    there's nothing after it yet
   NOTHING_AVAILABLE             -- current phase has candidates, but every
                                     one is already claimed by another
                                     in-flight worker; not an error
@@ -15,13 +17,18 @@ Prints one of:
                                     submitting this part but crashed before
                                     merging it; run integrate_part.py on it
                                     now instead of claiming new work
-  year=... day=... part=... branch=... kind=normal_part|day25_claim
+  year=... day=... part=... branch=... kind=normal_part|last_day_claim
   problem_exists=... input_exists=... code_exists=... confirmed_answer_cached=...
                                     -- a part was freshly claimed; proceed
                                     with gather/solve/submit (or
-                                    claim_day25.py, which also bootstraps
-                                    next year if needed) on the printed
-                                    branch
+                                    claim_last_day.py for kind=last_day_claim)
+                                    on the printed branch
+  year=... branch=... kind=year_probe_claim
+                                    -- every known year is done; probe
+                                    whether year+1 exists (see aoc-workflow
+                                    SKILL.md's year-probe-claim step) and
+                                    either bootstrap it or record the
+                                    negative result and pause the automation
 
 Exit code 1 only for DONE (matches the old next_unsolved.py contract);
 0 otherwise, including NOTHING_AVAILABLE and RECOVER_BRANCH.
@@ -39,6 +46,7 @@ from aoc_claims import (  # noqa: E402
     detect_phase,
     load_state,
     parse_iso,
+    probe_branch_name,
     run,
     run_ok,
     utcnow_iso,
@@ -107,16 +115,16 @@ def _claim_commit_timestamp(remote_ref):
     return None
 
 
-def _claim_commit_message(year, day, part, reclaim_of=None):
-    header = f"claim: {year}/{day:02d}/{part}"
+def _claim_commit_message(unit_label, reclaim_of=None):
+    header = f"claim: {unit_label}"
     if reclaim_of:
         header += f" (reclaim of stale {reclaim_of[:7]})"
     return f"{header}\n\nclaimed_at: {utcnow_iso()}\nworker: {WORKER_ID}\n"
 
 
-def _attempt_fresh_claim(branch, year, day, part):
+def _attempt_fresh_claim(branch, unit_label):
     run(["git", "checkout", "-B", branch, "origin/main"])
-    run(["git", "commit", "--allow-empty", "-m", _claim_commit_message(year, day, part)])
+    run(["git", "commit", "--allow-empty", "-m", _claim_commit_message(unit_label)])
     pushed, _ = run_ok(["git", "push", "origin", f"{branch}:refs/heads/{branch}"])
     if not pushed:
         run_ok(["git", "checkout", "main"])
@@ -124,14 +132,14 @@ def _attempt_fresh_claim(branch, year, day, part):
     return pushed
 
 
-def _attempt_reclaim(branch, year, day, part):
+def _attempt_reclaim(branch, unit_label):
     ok, result = run_ok(["git", "rev-parse", f"origin/{branch}"])
     if not ok:
         return False
     old_sha = result.stdout.strip()
     run(["git", "checkout", "-B", branch, "origin/main"])
     run(["git", "commit", "--allow-empty", "-m",
-         _claim_commit_message(year, day, part, reclaim_of=old_sha)])
+         _claim_commit_message(unit_label, reclaim_of=old_sha)])
     pushed, _ = run_ok(["git", "push", "origin",
                          f"{branch}:refs/heads/{branch}",
                          f"--force-with-lease={branch}:{old_sha}"])
@@ -172,16 +180,40 @@ def main():
         print("DONE")
         return 1
 
-    random.shuffle(candidates)
     now = datetime.now(timezone.utc)
+
+    if phase == "year-probe-claim":
+        branch = probe_branch_name(year)
+        unit_label = f"{year}/probe"
+        exists, _ = run_ok(["git", "rev-parse", "--verify", "--quiet", f"origin/{branch}"])
+        if not exists:
+            if _attempt_fresh_claim(branch, unit_label):
+                print(f"year={year}")
+                print(f"branch={branch}")
+                print("kind=year_probe_claim")
+                return 0
+        else:
+            claimed_at = _claim_commit_timestamp(f"origin/{branch}")
+            if claimed_at is not None:
+                age = (now - claimed_at).total_seconds()
+                if age > STALE_AFTER_SECONDS and _attempt_reclaim(branch, unit_label):
+                    print(f"year={year}")
+                    print(f"branch={branch}")
+                    print("kind=year_probe_claim")
+                    return 0
+        print(f"NOTHING_AVAILABLE year={year} phase={phase}")
+        return 0
+
+    random.shuffle(candidates)
 
     for day, part in candidates:
         branch = branch_name(year, day, part)
+        unit_label = f"{year}/{day:02d}/{part}"
         exists, _ = run_ok(["git", "rev-parse", "--verify", "--quiet", f"origin/{branch}"])
-        kind = "day25_claim" if (day == 25 and part == 2) else "normal_part"
+        kind = "last_day_claim" if phase == "last-day-claim" else "normal_part"
 
         if not exists:
-            if _attempt_fresh_claim(branch, year, day, part):
+            if _attempt_fresh_claim(branch, unit_label):
                 _print_claimed(year, day, part, branch, kind)
                 return 0
             continue
@@ -193,7 +225,7 @@ def main():
         age = (now - claimed_at).total_seconds()
         if age <= STALE_AFTER_SECONDS:
             continue  # still legitimately in flight
-        if _attempt_reclaim(branch, year, day, part):
+        if _attempt_reclaim(branch, unit_label):
             _print_claimed(year, day, part, branch, kind)
             return 0
         # lease rejected -- the original worker is still alive after all

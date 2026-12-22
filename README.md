@@ -49,11 +49,15 @@ flowchart TD
     I -- "1 wrong answer" --> K[delete claim branch]
     I -- "2 rate limited" --> L[leave claim branch, stop]
     J --> N[integrate_part.py]
-    G -- claimed, kind=day25_claim --> O[full-year verification<br/>+ cleanup commit if needed]
-    O --> P[claim_day25.py]
-    P -- "0 confirmed" --> T["bootstrap YYYY+1/ from 0000/<br/>+ add to ci.yml, if needed"]
-    T --> J
+    G -- claimed, kind=last_day_claim --> O[full-year verification<br/>+ cleanup commit if needed]
+    O --> P[claim_last_day.py]
+    P -- "0 confirmed" --> J
     P -- "1 not complete" --> Q[re-check against fresh main;<br/>retry once or delete claim]
+    G -- claimed, kind=year_probe_claim --> R[probe_next_year.py]
+    R -- "0 published" --> S["bootstrap YYYY/ from 0000/<br/>+ add to ci.yml;<br/>commit 'year_bootstrapped:' marker"]
+    R -- "1 not published" --> U["commit 'year_probe: exists=false';<br/>notify Roland (gh issue);<br/>pause automation (state=INACTIVE)"]
+    S --> N
+    U --> N
     N --> Z
     K --> Z
     L --> Z
@@ -66,15 +70,17 @@ claiming work inside it at once:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> part1Sweep: earliest year with<br/>an unaccepted part
+    [*] --> part1Sweep: earliest known year with<br/>an unaccepted part
     part1Sweep --> part1Sweep: claim + solve one day's part1
-    part1Sweep --> part2Sweep: every day 1-25 part1 accepted
+    part1Sweep --> part2Sweep: every day's part1 accepted<br/>(day count discovered per year)
     part2Sweep --> part2Sweep: claim + solve one day's part2
-    part2Sweep --> day25Claim: every day 1-24 part2 accepted
-    day25Claim --> day25Claim: verification fix-up, or a<br/>not-yet-landed retry
-    day25Claim --> yearDone: year/25/2 accepted<br/>(+ next year bootstrapped<br/>from 0000/, if needed)
-    yearDone --> part1Sweep: next year becomes current
-    yearDone --> [*]: 2025 done — DONE
+    part2Sweep --> lastDayClaim: every day but the last's<br/>part2 accepted
+    lastDayClaim --> lastDayClaim: verification fix-up, or a<br/>not-yet-landed retry
+    lastDayClaim --> yearDone: year/lastday/2 accepted
+    yearDone --> part1Sweep: next year already known<br/>(bootstrapped earlier)
+    yearDone --> yearProbeClaim: every known year done
+    yearProbeClaim --> part1Sweep: year+1 published —<br/>bootstrapped from 0000/
+    yearProbeClaim --> [*]: year+1 not published —<br/>Roland notified, automation paused
 ```
 
 See [CLAUDE.md][]'s "parallel claim protocol" section for the branch-naming,

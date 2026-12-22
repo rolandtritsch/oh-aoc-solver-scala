@@ -5,6 +5,12 @@ answer into problems/DayNNAnswer.txt if the site already shows one accepted.
 Usage: python3 fetch.py --year 2018 --day 22
 Run from the root of the scala3-aoc checkout. Requires AOC_SESSION in the
 environment.
+
+Exit codes: 0 = ok; 1 = other fetch error; 2 = AOC_SESSION not set;
+3 = HTTP 404 on the statement page -- this day doesn't exist for this year
+(some years are shorter than the usual 25 days, e.g. 2025 only has 12;
+callers should record the year's day-count rather than treat this as a
+transient failure).
 """
 import argparse
 import html
@@ -41,7 +47,7 @@ def main():
     session = os.environ.get("AOC_SESSION")
     if not session:
         print("error: AOC_SESSION is not set", file=sys.stderr)
-        return 1
+        return 2
 
     year, day = args.year, args.day
     day_str = f"{day:02d}"
@@ -54,7 +60,14 @@ def main():
     os.makedirs(problems_dir, exist_ok=True)
     os.makedirs(inputs_dir, exist_ok=True)
 
-    page_html = _get(f"https://adventofcode.com/{year}/day/{day}", session)
+    try:
+        page_html = _get(f"https://adventofcode.com/{year}/day/{day}", session)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            print(f"DAY_NOT_FOUND year={year} day={day}", file=sys.stderr)
+            return 3
+        print(f"error fetching statement: HTTP {e.code}", file=sys.stderr)
+        return 1
 
     # Part 2's <article> only appears on the page after part 1 is accepted, so
     # this re-fetches and appends rather than skipping once the file exists.
