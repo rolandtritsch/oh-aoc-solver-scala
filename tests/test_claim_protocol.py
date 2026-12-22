@@ -10,8 +10,10 @@ git repo (no network, no AOC_SESSION, no GH_TOKEN needed) to verify:
   3. A fresh (not yet stale) claim branch is left alone by a second worker.
   4. integrate_part.py merges a finished branch, upserts exactly one state
      key, pushes to main, and deletes the claim branch.
-  5. Day-25 claim is unreachable (NOTHING... never even a candidate) until
-     every other part of the year is accepted.
+  5. The last-day claim is unreachable (NOTHING... never even a candidate)
+     until every other part of the year is accepted.
+  5a. A short year's (e.g. 2025, 12 days) last-day claim is offered at its
+      own last day, not a hardcoded 25.
   6. Four workers racing over five open candidates all land on distinct
      parts, with no duplicate claims -- the realistic shape of
      AUTOMATION_MAX_CONCURRENT_RUNS=4.
@@ -19,15 +21,29 @@ git repo (no network, no AOC_SESSION, no GH_TOKEN needed) to verify:
      untouched and the claim branch intact (not silently force-resolved).
   8. A lease-protected reclaim attempt against a branch that's still
      genuinely moving (not dead, just slow) is correctly rejected.
-  9. A day-25 claim that also bootstraps next year's project folds both
-     onto the same branch -- the bootstrap files land in the same merge
-     as the day-25 state key, and the following claim correctly moves on
-     to the new year's part1-sweep.
+  9. A last-day claim's own integration does *not* bootstrap next year --
+     that's the separate year-probe-claim phase's job now. Once it lands,
+     the following claim moves to year-probe-claim, not straight into the
+     new year's part1-sweep.
+  9a. A year-probe-claim that finds the next year published bootstraps it
+      (the scaffold files land in the same merge as the `year_bootstrapped:`
+      marker), and the following claim correctly moves on to the new year's
+      part1-sweep.
+  9b. A year-probe-claim that finds the next year not published (404)
+      records that in `.openhands.state` without bootstrapping, and the
+      following claim reports DONE.
   10. Two concurrent integrate_part.py calls racing on the same
       already-finished branch: the loser detects the branch is gone and
       exits 0 as a clean no-op, instead of merging a stale local ref for
       some unrelated branch (observed live: a wrong-but-empty claim
       commit got merged in as a cosmetic duplicate parent).
+
+Deliberately NOT covered here (needs live network/credentials, kept out per
+this file's own "no network" promise): the `gh issue create`/`gh issue
+list` notification idempotency and the `PATCH /api/automation/v1/<id>`
+pause call that `aoc-workflow`'s year-probe-claim step performs on a 404 --
+those need manual/live verification, same as `claim_last_day.py`'s own
+success-pattern heuristics always have.
 
 Usage: python3 tests/test_claim_protocol.py
 Exit 0 if every check passes, 1 otherwise (prints which failed).
@@ -62,29 +78,39 @@ def sh(cmd, cwd, check_rc=True):
     return result
 
 
-def full_state_minus(skip_keys):
+def full_state_minus(skip_keys, year_day_counts=None):
+    """year_day_counts: {year: day_count} for every year that should be
+    marked fully accepted (minus skip_keys) -- defaults to {2015: 25},
+    matching every existing test's assumption.
+    """
+    year_day_counts = year_day_counts or {2015: 25}
     skip_keys = set(skip_keys)
     parts = {}
-    for year in range(2015, 2026):
-        for day in range(1, 26):
-            part_nums = (1,) if day == 25 else (1, 2)
+    years = {}
+    for year, day_count in year_day_counts.items():
+        if day_count != 25:
+            years[str(year)] = {"day_count": day_count,
+                                 "day_count_confirmed_at": "2026-01-01T00:00:00Z"}
+        for day in range(1, day_count + 1):
+            part_nums = (1,) if day == day_count else (1, 2)
             for part in part_nums:
                 key = f"{year}/{day:02d}/{part}"
                 if key in skip_keys:
                     continue
                 parts[key] = {"status": "accepted", "answer": "x",
                               "source": "test", "verified_at": "2026-01-01T00:00:00Z"}
-    return {"schema": 1, "updated_at": "2026-01-01T00:00:00Z", "parts": parts}
+    return {"schema": 2, "updated_at": "2026-01-01T00:00:00Z",
+            "years": years, "next_year_probe": None, "parts": parts}
 
 
 def make_origin(tmpdir, state, year_dirs=("2015",)):
     """year_dirs: years whose YYYY/ project directory should already exist
     in the fixture repo -- defaults to just 2015, the "current" year in
-    every test. detect_phase itself doesn't check the filesystem (year
-    transitions are handled by bootstrapping the next year as part of the
-    current year's day-25 claim, not by a phase of their own), but having a
-    real directory keeps the fixture realistic for tests that write files
-    into it.
+    every test. detect_phase itself doesn't check the filesystem (it's
+    purely state-derived -- see known_years()/days_in_year() in
+    aoc_claims.py; year transitions are driven by the year-probe-claim
+    phase, not by a filesystem check), but having a real directory keeps
+    the fixture realistic for tests that write files into it.
     """
     bare = os.path.join(tmpdir, "origin.git")
     sh(["git", "init", "--bare", "-b", "main", bare], cwd=tmpdir)
@@ -186,17 +212,38 @@ def test_fresh_claim_is_not_reclaimed():
               "NOTHING_AVAILABLE" in out_b, out_b)
 
 
-def test_day25_unreachable_until_year_complete():
+def test_last_day_unreachable_until_year_complete():
     with tempfile.TemporaryDirectory() as tmpdir:
-        # Leave 2015/24/2 unaccepted too -- day25 claim must not be a
+        # Leave 2015/24/2 unaccepted too -- the last-day claim must not be a
         # candidate while any other part of the year is still open.
         state = full_state_minus(["2015/25/2", "2015/24/2"])
         bare = make_origin(tmpdir, state)
         a = make_worker(tmpdir, bare, "workerA")
 
         out_a, _ = run_claim(a)
-        check("day25 claim is not offered while 24/2 is still open",
+        check("last-day claim is not offered while 24/2 is still open",
               "day=24" in out_a and "part=2" in out_a, out_a)
+
+
+def test_short_year_last_day_is_12_not_25():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # known_years() always starts counting at 2015, so every prior year
+        # needs to be fully accepted too for 2025 to be the current year --
+        # mirrors how the real sweep always reaches 2025 in order, never in
+        # isolation. 2025 itself is a 12-day year, every part accepted
+        # except its last-day claim (2025/12/2).
+        year_day_counts = {y: 25 for y in range(2015, 2025)}
+        year_day_counts[2025] = 12
+        state = full_state_minus(["2025/12/2"], year_day_counts=year_day_counts)
+        for y in range(2015, 2025):
+            _mark_year_fully_done(state, y)
+        bare = make_origin(tmpdir, state, year_dirs=("2025",))
+        a = make_worker(tmpdir, bare, "workerA")
+
+        out_a, _ = run_claim(a)
+        check("a 12-day year's last-day claim is offered at day 12, not 25",
+              "kind=last_day_claim" in out_a and "day=12" in out_a
+              and "branch=aoc/claim/2025/12/2" in out_a, out_a)
 
 
 def test_four_workers_five_candidates_no_duplicates():
@@ -315,46 +362,82 @@ def test_reclaim_rejected_when_branch_still_moving():
               tip != old_sha)
 
 
-def all_keys_for_year(year):
-    keys = []
-    for day in range(1, 26):
-        for part in ((1,) if day == 25 else (1, 2)):
-            keys.append(f"{year}/{day:02d}/{part}")
-    return keys
-
-
-def test_day25_claim_bootstraps_next_year_on_the_same_branch():
+def test_last_day_claim_does_not_bootstrap_next_year():
     with tempfile.TemporaryDirectory() as tmpdir:
-        # 2015 fully accepted except its day-25 claim; 2016 is a genuinely
-        # fresh year with nothing accepted yet (full_state_minus defaults to
-        # marking every year fully accepted, so 2016's own keys must be
-        # explicitly excluded too -- otherwise it'd look already-done and
-        # this test wouldn't actually exercise the transition).
-        state = full_state_minus(["2015/25/2"] + all_keys_for_year(2016))
+        # 2015 fully accepted except its last-day claim. Bootstrapping 2016
+        # is a *separate* phase (year-probe-claim) now, not folded into this
+        # claim -- confirm the last-day claim's own integration alone moves
+        # the system straight to year-probe-claim, not into 2016's
+        # part1-sweep.
+        state = full_state_minus(["2015/25/2"])
         bare = make_origin(tmpdir, state)  # year_dirs defaults to ("2015",)
         a = make_worker(tmpdir, bare, "workerA")
 
         out_a, _ = run_claim(a)
-        check("the only claimable candidate is 2015's day25 claim",
-              "kind=day25_claim" in out_a and "branch=aoc/claim/2015/25/2" in out_a, out_a)
+        check("the only claimable candidate is 2015's last-day claim",
+              "kind=last_day_claim" in out_a and "branch=aoc/claim/2015/25/2" in out_a, out_a)
 
-        # Simulate steps 4a (no-op, already clean) / 4b (claim confirmed) /
-        # 4c (bootstrap 2016) all landing on this one branch before it's
-        # ever pushed.
         sh(["git", "commit", "--allow-empty", "-m",
             "submitted: 2015/25/2 accepted answer=auto source=claimed"], cwd=a)
+        sh(["git", "push", "origin", "aoc/claim/2015/25/2"], cwd=a)
+
+        result = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
+                                  "--branch", "aoc/claim/2015/25/2"],
+                                 cwd=a, capture_output=True, text=True)
+        check("integrating the last-day claim branch exits 0",
+              result.returncode == 0, result.stdout + result.stderr)
+
+        merged_state = json.loads(open(os.path.join(a, ".openhands.state")).read())
+        check("2015/25/2 is accepted in main's state",
+              merged_state["parts"].get("2015/25/2", {}).get("answer") == "auto",
+              merged_state["parts"].get("2015/25/2"))
+        check("no 2016 entry was created by the last-day claim alone",
+              "2016" not in merged_state.get("years", {}))
+
+        out_next, _ = run_claim(a)
+        check("the next claim moves to the year-probe-claim phase, not 2016's part1-sweep",
+              "kind=year_probe_claim" in out_next and "year=2016" in out_next, out_next)
+
+
+def _mark_year_fully_done(state, year, day_count=25):
+    """full_state_minus() never generates the last day's part-2 key (it's
+    only ever added via the last-day-claim flow, not pre-populated like a
+    normal part) -- add it explicitly for tests that need a year to already
+    be completely finished, including its last-day claim.
+    """
+    state["parts"][f"{year}/{day_count:02d}/2"] = {
+        "status": "accepted", "answer": "auto",
+        "source": "claimed", "verified_at": "2026-01-01T00:00:00Z",
+    }
+    return state
+
+
+def test_year_probe_claim_bootstraps_next_year():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        state = _mark_year_fully_done(full_state_minus([]), 2015)  # 2015 fully done, nothing known beyond it
+        bare = make_origin(tmpdir, state)
+        a = make_worker(tmpdir, bare, "workerA")
+
+        out_a, _ = run_claim(a)
+        check("the only claimable candidate is the year-probe-claim for 2016",
+              "kind=year_probe_claim" in out_a and "year=2016" in out_a
+              and "branch=aoc/claim/2016/probe" in out_a, out_a)
+
+        # Simulate probe_next_year.py exit 0 (published) + the bootstrap it
+        # triggers, all on this branch.
         year_dir = os.path.join(a, "2016")
         os.makedirs(year_dir, exist_ok=True)
         with open(os.path.join(year_dir, "build.sbt"), "w") as f:
             f.write("// scaffolded from 0000/\n")
         sh(["git", "add", "2016/build.sbt"], cwd=a)
         sh(["git", "commit", "-m", "2016: bootstrap from 0000/ template"], cwd=a)
-        sh(["git", "push", "origin", "aoc/claim/2015/25/2"], cwd=a)
+        sh(["git", "commit", "--allow-empty", "-m", "year_bootstrapped: 2016"], cwd=a)
+        sh(["git", "push", "origin", "aoc/claim/2016/probe"], cwd=a)
 
         result = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
-                                  "--branch", "aoc/claim/2015/25/2"],
+                                  "--branch", "aoc/claim/2016/probe"],
                                  cwd=a, capture_output=True, text=True)
-        check("integrating the combined claim+bootstrap branch exits 0",
+        check("integrating the bootstrap branch exits 0",
               result.returncode == 0, result.stdout + result.stderr)
 
         sh(["git", "fetch", "origin"], cwd=a)
@@ -364,13 +447,43 @@ def test_day25_claim_bootstraps_next_year_on_the_same_branch():
               os.path.exists(os.path.join(a, "2016", "build.sbt")))
 
         merged_state = json.loads(open(os.path.join(a, ".openhands.state")).read())
-        check("2015/25/2 is accepted in main's state",
-              merged_state["parts"].get("2015/25/2", {}).get("answer") == "auto",
-              merged_state["parts"].get("2015/25/2"))
+        check("2016 is now a known year in state",
+              "2016" in merged_state.get("years", {}), merged_state.get("years"))
 
         out_next, _ = run_claim(a)
         check("the next claim moves on to 2016's part1-sweep",
               "kind=normal_part" in out_next and "year=2016" in out_next, out_next)
+
+
+def test_year_probe_claim_records_no_next_year_and_reaches_done():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        state = _mark_year_fully_done(full_state_minus([]), 2015)  # 2015 fully done, nothing known beyond it
+        bare = make_origin(tmpdir, state)
+        a = make_worker(tmpdir, bare, "workerA")
+
+        out_a, _ = run_claim(a)
+        check("the only claimable candidate is the year-probe-claim for 2016",
+              "kind=year_probe_claim" in out_a and "year=2016" in out_a, out_a)
+
+        # Simulate probe_next_year.py exit 1 (404, not published yet) --
+        # no bootstrap, just the probe-result marker.
+        sh(["git", "commit", "--allow-empty", "-m", "year_probe: 2016 exists=false"], cwd=a)
+        sh(["git", "push", "origin", "aoc/claim/2016/probe"], cwd=a)
+
+        result = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
+                                  "--branch", "aoc/claim/2016/probe"],
+                                 cwd=a, capture_output=True, text=True)
+        check("integrating the probe-result branch exits 0",
+              result.returncode == 0, result.stdout + result.stderr)
+
+        merged_state = json.loads(open(os.path.join(a, ".openhands.state")).read())
+        probe = merged_state.get("next_year_probe") or {}
+        check("next_year_probe recorded exists=false for 2016",
+              probe.get("year") == 2016 and probe.get("exists") is False, probe)
+
+        out_next, rc_next = run_claim(a)
+        check("the next claim reports DONE", out_next.strip() == "DONE", out_next)
+        check("DONE exits 1", rc_next == 1)
 
 
 def test_duplicate_integration_of_same_branch_is_a_clean_noop():
@@ -456,11 +569,14 @@ def main():
     test_concurrent_claim_race()
     test_stale_claim_is_reclaimed()
     test_fresh_claim_is_not_reclaimed()
-    test_day25_unreachable_until_year_complete()
+    test_last_day_unreachable_until_year_complete()
+    test_short_year_last_day_is_12_not_25()
     test_four_workers_five_candidates_no_duplicates()
     test_merge_conflict_leaves_main_and_branch_intact()
     test_reclaim_rejected_when_branch_still_moving()
-    test_day25_claim_bootstraps_next_year_on_the_same_branch()
+    test_last_day_claim_does_not_bootstrap_next_year()
+    test_year_probe_claim_bootstraps_next_year()
+    test_year_probe_claim_records_no_next_year_and_reaches_done()
     test_duplicate_integration_of_same_branch_is_a_clean_noop()
     test_integration_merges_and_upserts_state()
 

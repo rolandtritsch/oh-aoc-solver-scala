@@ -2,11 +2,20 @@
 """Merge a finished claim branch into main and record it in .openhands.state.
 
 This is the one serialized chokepoint in the parallel protocol: the branch
-itself never touches .openhands.state, so this script's single-key upsert
-against the freshest possible main is the only place that file is written.
-(A day-25-claim branch may also carry next year's bootstrap scaffolding --
-see aoc-workflow SKILL.md's Day 25 claim step -- but that's just more files
-in the same merge; this script doesn't need to know about it.)
+itself never touches .openhands.state, so this script's upsert against the
+freshest possible main is the only place that file is written. Three kinds
+of marker commit are recognized, each written by a different claim kind
+(see aoc-workflow SKILL.md):
+
+  submitted: <year>/<day>/<part> accepted answer=<x> source=<y>
+      -- a normal part or a last-day claim; upserts state["parts"][key].
+  year_bootstrapped: <year>
+      -- a year-probe-claim that found year+1 published and scaffolded it;
+         the scaffold files ride on the same branch, this script doesn't
+         need to know about them -- it just marks the year "known".
+  year_probe: <year> exists=<true|false>
+      -- a year-probe-claim that recorded its result (bootstrap happens
+         separately, only on exists=true); upserts state["next_year_probe"].
 
 Usage: python3 integrate_part.py --branch aoc/claim/2019/07/2
 Run from the root of a scala3-aoc checkout with push access configured.
@@ -25,7 +34,15 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
-from aoc_claims import run, run_ok, state_key, upsert_state_key, utcnow_iso  # noqa: E402
+from aoc_claims import (  # noqa: E402
+    run,
+    run_ok,
+    state_key,
+    upsert_next_year_probe,
+    upsert_state_key,
+    upsert_year_exists,
+    utcnow_iso,
+)
 
 MAX_ATTEMPTS = 6
 BACKOFF = [1, 2, 4, 8, 16, 32]
@@ -33,6 +50,8 @@ BACKOFF = [1, 2, 4, 8, 16, 32]
 SUBMITTED_RE = re.compile(
     r"^submitted: (\d+)/(\d{2})/(\d+) accepted answer=(\S+) source=(\S+)$"
 )
+YEAR_BOOTSTRAPPED_RE = re.compile(r"^year_bootstrapped: (\d+)$")
+YEAR_PROBE_RE = re.compile(r"^year_probe: (\d+) exists=(true|false)$")
 
 
 def _branch_exists_on_remote(branch):
@@ -40,14 +59,24 @@ def _branch_exists_on_remote(branch):
     return ok
 
 
-def _find_submitted_marker(branch):
+def _find_marker(branch):
+    """Return (kind, groups) for the first recognized marker commit on
+    branch, or None if none is found. kind is one of "submitted",
+    "bootstrapped", "probe".
+    """
     ok, result = run_ok(["git", "log", f"origin/{branch}", "--format=%s"])
     if not ok:
         return None
     for line in result.stdout.splitlines():
         m = SUBMITTED_RE.match(line)
         if m:
-            return m.groups()  # year, day, part, answer, source
+            return "submitted", m.groups()  # year, day, part, answer, source
+        m = YEAR_BOOTSTRAPPED_RE.match(line)
+        if m:
+            return "bootstrapped", m.groups()  # year
+        m = YEAR_PROBE_RE.match(line)
+        if m:
+            return "probe", m.groups()  # year, exists
     return None
 
 
@@ -72,13 +101,40 @@ def main():
               f"another run, nothing to do")
         return 0
 
-    marker = _find_submitted_marker(branch)
+    marker = _find_marker(branch)
     if marker is None:
-        print(f"error: {branch} has no 'submitted:' marker commit -- not ready to integrate",
+        print(f"error: {branch} has no recognized marker commit -- not ready to integrate",
               file=sys.stderr)
         return 1
-    year, day, part, answer, source = marker
-    key = state_key(int(year), int(day), int(part))
+    kind, groups = marker
+
+    if kind == "submitted":
+        year, day, part, answer, source = groups
+        key = state_key(int(year), int(day), int(part))
+        merge_label = f"{key}: accepted answer={answer}"
+        commit_label = f"mark {key} accepted"
+
+        def upsert():
+            upsert_state_key(key, {
+                "status": "accepted",
+                "answer": answer,
+                "source": source,
+                "verified_at": utcnow_iso(),
+            })
+    elif kind == "bootstrapped":
+        (year,) = groups
+        merge_label = f"{year}: bootstrap scaffold"
+        commit_label = f"mark {year} known"
+
+        def upsert():
+            upsert_year_exists(int(year))
+    else:  # "probe"
+        year, exists = groups
+        merge_label = f"{year}: next-year probe exists={exists}"
+        commit_label = f"record {year} probe result"
+
+        def upsert():
+            upsert_next_year_probe(int(year), exists == "true")
 
     for attempt in range(MAX_ATTEMPTS):
         run(["git", "fetch", "origin", "main"])
@@ -95,27 +151,22 @@ def main():
             return 0
 
         ok, _ = run_ok(["git", "merge", "--no-ff", f"origin/{branch}",
-                         "-m", f"Merge {key}: accepted answer={answer}"])
+                         "-m", f"Merge {merge_label}"])
         if not ok:
             _abort_merge()
             print(f"error: real merge conflict integrating {branch} -- needs manual "
                   f"resolution, branch left intact", file=sys.stderr)
             return 1
 
-        upsert_state_key(key, {
-            "status": "accepted",
-            "answer": answer,
-            "source": source,
-            "verified_at": utcnow_iso(),
-        })
+        upsert()
         run(["git", "add", ".openhands.state"])
-        run(["git", "commit", "-m", f"state: mark {key} accepted"])
+        run(["git", "commit", "-m", f"state: {commit_label}"])
 
         pushed, _ = run_ok(["git", "push", "origin", "main"])
         if pushed:
             run_ok(["git", "push", "origin", "--delete", branch])
             run_ok(["git", "branch", "-D", branch])
-            print(f"integrated {key}: answer={answer}")
+            print(f"integrated {merge_label}")
             return 0
 
         if attempt < MAX_ATTEMPTS - 1:

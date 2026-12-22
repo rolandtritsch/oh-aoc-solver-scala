@@ -36,32 +36,40 @@ That file is only ever written by `integrate_part.py` against the freshest
 different parts can never clobber each other's state entries. This script
 itself only ever touches `problems/Day<NN>Answer.txt`.
 
-## Day 25 part 2: `scripts/claim_day25.py`
+## Last day's part 2: `scripts/claim_last_day.py`
 
-Day 25 has no second puzzle — but its day page shows a real HTML form
-(`<form method="post" action="25/answer">`, hidden `level=2`/`answer=0`,
-e.g. labeled "[Turn It Off and On Again]") that the site itself invites you
-to submit once you hold the other 49 stars for that year. **This submission
-is required** — confirmed by the user: the 50th star does not auto-grant
-once you hold the other 49, you must actually submit this form:
+The year's last day (normally day 25, but shorter for some years — e.g.
+2025, which only published 12 days) has no second puzzle — but its day page
+shows a real HTML form (`<form method="post" action="<day>/answer">`,
+hidden `level=2`/`answer=0`, e.g. labeled "[Turn It Off and On Again]") that
+the site itself invites you to submit once you hold every other star for
+that year. **This submission is required** — confirmed by the user (for a
+normal 25-day year): the final star does not auto-grant once you hold the
+others, you must actually submit this form:
 
 ```bash
 export AOC_SESSION
-python3 <this-skill's-directory>/scripts/claim_day25.py --year 2018
+python3 <this-skill's-directory>/scripts/claim_last_day.py --year 2018 --day 25
 ```
 
-Confirmed by live testing: a successful response is a year-completion page
-("Congratulations! You've finished every puzzle..."), not the day page's
-ordinary "Both parts of this puzzle are complete" banner — the script checks
-for both. Exit `0` = confirmed; exit `1` = not complete (either you're
-genuinely missing a star elsewhere that year, or — under concurrent
-execution — another run's integration simply hasn't landed on `main` yet,
-see `aoc-workflow`'s step 4 for how to tell the two apart); exit `2` =
-`AOC_SESSION` unset.
+**CAUTION — unverified for short years**: the behavior below was confirmed
+by live testing against normal 25-day years only. Whether a short year's
+actual last day exposes the same form at all is unconfirmed — treat an
+unexpected response as a hard stop to investigate, not a bug to work
+around, the first time this runs against one.
+
+Confirmed by live testing (25-day years): a successful response is a
+year-completion page ("Congratulations! You've finished every puzzle..."),
+not the day page's ordinary "Both parts of this puzzle are complete"
+banner — the script checks for both. Exit `0` = confirmed; exit `1` = not
+complete (either you're genuinely missing a star elsewhere that year, or —
+under concurrent execution — another run's integration simply hasn't
+landed on `main` yet, see `aoc-workflow`'s step 4 for how to tell the two
+apart); exit `2` = `AOC_SESSION` unset.
 
 `aoc-workflow` only ever reaches this script once `claim_next_part.py`
-reports `kind=day25_claim` — which itself is only offered once every other
-part of the year (days 1-25 part 1, days 1-24 part 2) shows accepted in
-`origin/main`, and is claimed via the same git-branch compare-and-swap as
-any other part, so two concurrent runs can't both POST this form for the
-same year. See `aoc-workflow`'s step 4 for how the result is recorded.
+reports `kind=last_day_claim` — which itself is only offered once every
+other part of the year shows accepted in `origin/main`, and is claimed via
+the same git-branch compare-and-swap as any other part, so two concurrent
+runs can't both POST this form for the same year. See `aoc-workflow`'s
+step 4 for how the result is recorded.

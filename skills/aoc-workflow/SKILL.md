@@ -50,18 +50,23 @@ python3 <aoc-workflow skill directory>/scripts/claim_next_part.py
 
 This does three things in order, entirely via git (no new infrastructure):
 recovers a previously-finished-but-unmerged part if one exists, otherwise
-detects the current phase (`part1-sweep` → `part2-sweep` → `day25-claim`,
-one year at a time — the next year never starts until this year's
-`<year>/25/2` is accepted) and attempts to claim one part from it by pushing
-an empty-commit marker to a never-before-seen branch name
-(`aoc/claim/<year>/<day>/<part>`) — git's atomic ref-creation means only one
-concurrent run can ever win that push for a given part. A claim branch
-untouched for more than 45 minutes is treated as abandoned (a crashed or
-timed-out run) and safely reclaimed via `--force-with-lease`.
+detects the current phase (`part1-sweep` → `part2-sweep` → `last-day-claim`,
+one year at a time — the next year never starts until this year's last day
+(normally 25, shorter for some years — see `aoc_claims.py`'s `days_in_year`)
+is accepted — and, once every known year is done, `year-probe-claim`) and
+attempts to claim one unit of work from it by pushing an empty-commit
+marker to a never-before-seen branch name (`aoc/claim/<year>/<day>/<part>`,
+or `aoc/claim/<year>/probe` for a year-probe-claim) — git's atomic
+ref-creation means only one concurrent run can ever win that push. A claim
+branch untouched for more than 45 minutes is treated as abandoned (a
+crashed or timed-out run) and safely reclaimed via `--force-with-lease`.
 
 Read its output:
 
-- `DONE` — every part 2015-2025 is accepted. Say so and stop.
+- `DONE` — every known year is accepted and a previous run's next-year
+  probe already confirmed there's nothing published after it yet. The
+  automation should already be paused at this point (see step 4d) — say so
+  and stop.
 - `NOTHING_AVAILABLE year=... phase=...` — the current phase has work left,
   but every remaining part is already claimed by another in-flight run.
   **This is a normal, successful outcome, not a failure** — say so and stop;
@@ -70,11 +75,13 @@ Read its output:
   submitting this part but crashed or lost its connection before merging it
   into `main`. Skip straight to step 4.5 (verification) for that branch,
   then step 5 (integration); don't claim anything new this run.
-- `year=... day=... part=... branch=... kind=normal_part|day25_claim` plus
-  (for `normal_part`) `problem_exists=...`/`input_exists=...`/
+- `year=... day=... part=... branch=... kind=normal_part|last_day_claim`
+  plus (for `normal_part`) `problem_exists=...`/`input_exists=...`/
   `code_exists=...`/`confirmed_answer_cached=...` — you've claimed this part.
   `git checkout <branch>` and continue to step 3 (`normal_part`) or step 4
-  (`day25_claim`).
+  (`last_day_claim`).
+- `year=... branch=... kind=year_probe_claim` — every known year is done;
+  `git checkout <branch>` and continue to step 4d.
 
 ## 3. Normal part: gather, solve, submit
 
@@ -113,17 +120,18 @@ On the checked-out claim branch (never `main` directly):
   already-cached confirmed answer rather than POSTing.) Continue to
   step 4.5.
 
-## 4. Day 25 claim
+## 4. Last-day claim
 
-If `claim_next_part.py` reported `kind=day25_claim`, this phase is only ever
-reached once every other part of the year is already accepted in `main`.
-This is the year's one and only checkpoint — the only point in the whole
-protocol where exactly one concurrent run is ever doing anything (every
-other run sees the same phase, loses the single-candidate race, and finds
-`NOTHING_AVAILABLE`) — so it's also where three things that need "nothing
-else is running right now" all happen together: verify the year is
-actually healthy, claim the star, and bootstrap next year's project if it
-doesn't exist yet.
+If `claim_next_part.py` reported `kind=last_day_claim`, this phase is only
+ever reached once every other part of the year is already accepted in
+`main`. This is the year's one and only checkpoint — the only point in the
+whole protocol where exactly one concurrent run is ever doing anything
+(every other run sees the same phase, loses the single-candidate race, and
+finds `NOTHING_AVAILABLE`) — so it's also where "nothing else is running
+right now" matters: verify the year is actually healthy, then claim the
+star. (Bootstrapping *next* year is a separate phase, `year-probe-claim` —
+step 4d below — since it needs to run even when the system is otherwise
+idle, not only right after a year finishes.)
 
 ### 4a. Full-year verification
 
@@ -166,56 +174,93 @@ commit on this branch. Only then continue to step 4b.
 
 ### 4b. Claim the star
 
-Run `aoc-submit`'s `claim_day25.py --year <year>` directly on the claimed
-branch (no gather/solve needed):
+Run `aoc-submit`'s `claim_last_day.py --year <year> --day <day>` directly on
+the claimed branch (no gather/solve needed; `<day>` is the year's last day,
+from `claim_next_part.py`'s `day=...` output):
+
+**If this is a short year (the day is not 25)**, treat any unexpected
+response here as a hard stop, not something to work around — see
+`claim_last_day.py`'s own docstring for why this is unverified territory.
 
 - exit `0`: commit the submitted marker with a synthetic answer, matching
-  step 3's format: `submitted: <year>/25/2 accepted answer=auto source=claimed`
-  — but **don't push yet**; continue to step 4c first, since it may add
-  more commits to this same branch before it's ready to integrate.
+  step 3's format: `submitted: <year>/<day2digit>/2 accepted answer=auto source=claimed`.
+  Push the branch and continue to step 5:
+  ```bash
+  git push origin <branch>
+  ```
 - exit `1`: don't commit a marker. Re-fetch `origin/main` and re-check
   whether every `<year>/*` part really is accepted — if something is
   genuinely still missing, report it clearly (another run's integration may
   simply not have landed yet; in that case just delete this claim branch
   and let a later run retry once the real gap is closed). If everything
-  *does* now show accepted, retry `claim_day25.py` once immediately rather
-  than treating it as a bug. (Skip step 4c entirely on this path — only a
-  confirmed claim bootstraps next year.)
+  *does* now show accepted, retry `claim_last_day.py` once immediately
+  rather than treating it as a bug.
 
-### 4c. Bootstrap next year, if needed
+## 4d. Year-probe claim
 
-Only after `claim_day25.py` exits `0` above, and only if `<year> + 1` is
-within 2015-2025 and `<year + 1>/` doesn't already exist: bootstrap it on
-this same branch, right now, while nothing else is running.
-
-1. Copy `0000/`'s structure into `<year + 1>/`: `build.sbt`, `project/`,
-   `.scalafmt.conf`, `.scalafix.conf`, the `.scalafix/` rule sources, and
-   an empty `aoc<year + 1>.util` package — adapting package names from
-   `aoc0000` to `aoc<year + 1>`. Do **not** copy `0000`'s actual Day00
-   logic or its `day00` package; `<year + 1>/Main.scala` starts with no
-   days wired in yet.
-2. **Add `'<year + 1>'` to `.github/workflows/ci.yml`'s `matrix.year`
-   list**, in ascending year order, in the same commit. A year with code
-   but no CI coverage is a silent gap — this happened once already for
-   2019, see `scala3-aoc/AGENTS.md`'s bootstrap note.
-3. Verify the fresh scaffold, from inside `<year + 1>/`:
-   ```bash
-   sbt --server --batch 'scalafmtCheckAll; scalafmtSbtCheck'
-   sbt --server --batch 'clean; compile; testOnly *'
-   sbt --server --batch 'scalafixAll --check'
-   ```
-   All must pass (an empty project with no days should trivially compile
-   and format clean).
-4. Commit the scaffold plus the `ci.yml` change with the bot identity —
-   same commit, or a separate one, either is fine; it's riding along on
-   the day-25 claim's branch, not a unit of work of its own.
-
-Then push the branch (the `submitted:` marker from 4b plus whatever this
-step added) and continue to step 5:
+If `claim_next_part.py` reported `kind=year_probe_claim`, every known year
+is fully accepted and this is the single candidate that checks whether
+`<year + 1>` (`claim_next_part.py`'s printed `year=...`) is published yet.
+On the claimed branch:
 
 ```bash
-git push origin <branch>
+python3 <aoc-workflow skill directory>/scripts/probe_next_year.py --year <year>
 ```
+
+- **exit `0` (published)**: bootstrap `<year>/` from `0000/`'s template,
+  right now, on this branch:
+  1. Copy `0000/`'s structure into `<year>/`: `build.sbt`, `project/`,
+     `.scalafmt.conf`, `.scalafix.conf`, the `.scalafix/` rule sources, and
+     an empty `aoc<year>.util` package — adapting package names from
+     `aoc0000` to `aoc<year>`. Do **not** copy `0000`'s actual Day00 logic
+     or its `day00` package; `<year>/Main.scala` starts with no days wired
+     in yet.
+  2. **Add `'<year>'` to `.github/workflows/ci.yml`'s `matrix.year` list**,
+     in ascending year order, in the same commit. A year with code but no
+     CI coverage is a silent gap — this happened once already for 2019, see
+     `scala3-aoc/AGENTS.md`'s bootstrap note.
+  3. Verify the fresh scaffold, from inside `<year>/`:
+     ```bash
+     sbt --server --batch 'scalafmtCheckAll; scalafmtSbtCheck'
+     sbt --server --batch 'clean; compile; testOnly *'
+     sbt --server --batch 'scalafixAll --check'
+     ```
+     All must pass (an empty project with no days should trivially compile
+     and format clean).
+  4. Commit the scaffold plus the `ci.yml` change, plus a marker commit:
+     `git commit --allow-empty -m "year_bootstrapped: <year>"`.
+  5. Push the branch and continue to step 5 (integration) — processing
+     resumes normally once this lands, moving on to `<year>`'s
+     `part1-sweep`.
+- **exit `1` (not published, HTTP 404)**: commit a probe-result marker
+  (no bootstrap): `git commit --allow-empty -m "year_probe: <year> exists=false"`,
+  push the branch, then continue to step 5 to integrate it. Once that lands:
+  1. **Notify Roland.** Check for an already-open notification first (don't
+     spam):
+     ```bash
+     gh issue list --repo rolandtritsch/oh-aoc-solver-scala \
+       --label aoc-no-next-year --state open --json number --jq length
+     ```
+     If that prints `0`, create one:
+     ```bash
+     gh issue create --repo rolandtritsch/oh-aoc-solver-scala \
+       --title "AoC solver idle: no year after <year - 1> is published yet" \
+       --label aoc-no-next-year \
+       --assignee rolandtritsch \
+       --body "Every known year through <year - 1> is fully accepted. Probed adventofcode.com/<year>/day/1 and got 404. The automation has been set to INACTIVE. Re-enable it (apply.sh or the Canvas UI, state -> ACTIVE) once <year> is confirmed live."
+     ```
+     Treat a failure here (e.g. the token lacks Issues-write scope) as
+     non-fatal — log a warning and continue; don't block the pause on it.
+     (Requires the `aoc-no-next-year` label to already exist on the repo —
+     a one-time `gh label create`, not part of this run.)
+  2. **Pause the automation.** `PATCH /api/automation/v1/<automation_id>`
+     with body `{"state": "INACTIVE"}` — this is the confirmed, supported
+     field on this instance (`enabled` is deprecated, do not use it). There
+     is no need to keep re-probing on a timer: once paused, no further
+     scheduled runs happen at all until a human flips `state` back to
+     `ACTIVE`, at which point the next run's `year-probe-claim` phase (or,
+     if `<year>` now has at least one accepted part, straight into its
+     `part1-sweep`) picks up exactly where this left off.
 
 ## 4.5. Verify before integrating
 
@@ -228,8 +273,12 @@ subsequent push with failing CI runs — `aoc-solve`'s self-check alone isn't
 a sufficient guarantee, since it runs as part of a separate conversation
 that can be cut short before committing its fix.
 
-Skip this step entirely for a `day25_claim` branch — step 4a already runs
-the identical sequence for that branch.
+Skip this step entirely for a `last_day_claim` branch — step 4a already
+runs the identical sequence for that branch — and for a `year_probe_claim`
+branch with no bootstrap (nothing was changed under an existing year's
+`<year>/`, so there's nothing new to verify). A `year_probe_claim` branch
+that *did* bootstrap a new year already ran its own scaffold verification
+in step 4d.
 
 For every other branch (`normal_part` and `RECOVER_BRANCH`), from the
 repository root:
@@ -269,14 +318,17 @@ on this branch. Only then continue to step 5.
 python3 <aoc-workflow skill directory>/scripts/integrate_part.py --branch <branch>
 ```
 
-Fetches the latest `main`, merges the branch in (`--no-ff`), upserts
-exactly one key into `.openhands.state` from the branch's submitted marker,
-and pushes — retrying with backoff if another run's integration landed
-first. `.openhands.state` is **never** edited on a claim branch, only here,
-against the freshest possible `main` — this is what keeps concurrent
-integrations from ever corrupting each other's entries. Next year's
-bootstrap files (step 4c), if present, just ride along in the same merge —
-this script doesn't need to know about them.
+Fetches the latest `main`, merges the branch in (`--no-ff`), upserts the
+right key(s) into `.openhands.state` based on which marker commit the
+branch carries (`submitted:` for a normal or last-day part,
+`year_bootstrapped:`/`year_probe:` for a year-probe-claim — see
+`integrate_part.py`'s docstring), and pushes — retrying with backoff if
+another run's integration landed first. `.openhands.state` is **never**
+edited on a claim branch, only here, against the freshest possible `main` —
+this is what keeps concurrent integrations from ever corrupting each
+other's entries. A year-probe-claim's bootstrap scaffold files, if present,
+just ride along in the same merge — this script doesn't need to know about
+them beyond the marker commit.
 
 - exit `0`: done, branch deleted. Stop.
 - exit `1`: a real merge conflict (not a push race) — most likely two days'

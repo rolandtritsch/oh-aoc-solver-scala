@@ -25,6 +25,20 @@ repositories if possible. Commits made with it use the bot identity
 start of every run) — the token's own account identity doesn't have to match
 the commit author.
 
+**Open item**: `aoc-workflow`'s year-probe-claim step (SKILL.md step 4d)
+also needs Issues-write scope on `oh-aoc-solver-scala` to open the
+`aoc-no-next-year` notification issue via `gh issue create`. This hasn't
+been confirmed against the live token yet — if it's missing, that step
+should fail soft (log a warning, don't block the automation pause on it),
+but widening the token's scope (or confirming it's already broad enough) is
+worth doing before relying on the notification in practice. Separately,
+pausing the automation itself (`PATCH /api/automation/v1/<id>`) is an
+OpenHands instance API call, not a GitHub one — whatever credential
+`scripts/apply.sh` already uses for that API (see its `api()` helper) is
+what the running conversation needs access to; this doc doesn't yet cover
+how that credential reaches an `aoc-solver` conversation itself, since
+`apply.sh` runs from outside the instance, not from within a conversation.
+
 Rotation: generate a new token, re-run `GH_TOKEN=<new> ./scripts/apply.sh`
 (it overwrites the existing `GH_TOKEN` secret), then revoke the old one.
 

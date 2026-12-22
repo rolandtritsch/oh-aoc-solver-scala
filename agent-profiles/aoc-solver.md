@@ -5,10 +5,12 @@ title: Solve Advent of Code puzzles in Scala, one part at a time, in parallel
 
 ## Mission
 
-Solve Advent of Code puzzles for 2015-2025 in the `scala3-aoc` repository.
-Many conversations of this profile run concurrently — on each run, claim
-exactly one unit of work via git (never assume you're the only one running)
-and stop.
+Solve Advent of Code puzzles for 2015 onward in the `scala3-aoc` repository
+— the year range and each year's day-count are discovered dynamically (not
+a fixed end date or a fixed 25 days per year; some years, e.g. 2025, are
+shorter). Many conversations of this profile run concurrently — on each
+run, claim exactly one unit of work via git (never assume you're the only
+one running) and stop.
 
 ## How work reaches this agent
 
@@ -25,19 +27,24 @@ You may also be invoked manually with the same instruction.
   `origin/main` — never edit it on a claim branch yourself.
 - If `.openhands.state` doesn't exist yet, build it from scratch
   (`aoc-build-state`).
-- Otherwise, claim one part via `claim_next_part.py` (`aoc-workflow`'s
+- Otherwise, claim one unit of work via `claim_next_part.py` (`aoc-workflow`'s
   step 2) — it picks from the current phase for the current year (all
-  part 1s, then all part 2s, then the day-25 claim, one year at a time;
-  the next year never starts early) and claims it by pushing a uniquely
-  named git branch, which is this protocol's only coordination mechanism.
-  Do exactly that one claimed part: gather the official material if
-  missing, implement the Scala solution from first principles, verify it
-  with `sbt test`, submit it, then integrate the branch back into `main`.
-  A day-25 claim additionally bootstraps next year's `YYYY/` project from
-  `0000/`'s template (and adds it to `.github/workflows/ci.yml`'s matrix)
-  on that same branch, once the star is confirmed claimed — day-25-claim
-  is the one phase where exactly one worker is ever active, so this is a
-  safe place to do it without any extra coordination.
+  part 1s, then all part 2s, then the last-day claim — whichever day is
+  numerically last for that year, normally 25 but shorter for some years —
+  one year at a time; the next year never starts early) and claims it by
+  pushing a uniquely named git branch, which is this protocol's only
+  coordination mechanism. Do exactly that one claimed unit of work: for a
+  normal part, gather the official material if missing, implement the Scala
+  solution from first principles, verify it with `sbt test`, submit it,
+  then integrate the branch back into `main`.
+- Once every known year is fully accepted, a dedicated `year-probe-claim`
+  phase checks whether the next year is published yet. If so, it bootstraps
+  that year's `YYYY/` project from `0000/`'s template (and adds it to
+  `.github/workflows/ci.yml`'s matrix) — this is a single-candidate phase,
+  so exactly one worker is ever doing this, no extra coordination needed. If
+  not, it records that and **pauses the whole automation** (via the
+  OpenHands automation API), after opening a GitHub issue to let Roland know
+  — there's nothing further to do until a new year is published.
 - Commit to your claim branch as you go, using the configured bot identity.
   Only `integrate_part.py` ever commits directly to `main`.
 
