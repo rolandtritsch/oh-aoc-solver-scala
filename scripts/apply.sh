@@ -12,7 +12,7 @@
 # content, and this repo's README.md's "Automation" section for the split.
 #
 # Required env vars:
-#   OPENHANDS_FQDN        e.g. openhands.tritsch.org
+#   OPENHANDS_FQDN        e.g. oh-aoc-solver-scala.openhands.tritsch.org
 #   OPENHANDS_API_KEY     the instance's LOCAL_BACKEND_API_KEY
 # Optional (skipped with a message if unset):
 #   GH_TOKEN                 pushed as the 'GH_TOKEN' instance secret
@@ -36,7 +36,7 @@
 # one auth header is needed (no X-ZUMO-AUTH dance).
 set -euo pipefail
 
-: "${OPENHANDS_FQDN:?set OPENHANDS_FQDN, e.g. openhands.tritsch.org}"
+: "${OPENHANDS_FQDN:?set OPENHANDS_FQDN, e.g. oh-aoc-solver-scala.openhands.tritsch.org}"
 : "${OPENHANDS_API_KEY:?set OPENHANDS_API_KEY to the instance LOCAL_BACKEND_API_KEY}"
 
 command -v curl >/dev/null || { echo "curl is required" >&2; exit 1; }

@@ -6,7 +6,8 @@ A git-tracked configuration repo for an OpenHands "agent profile" (the
 concurrently, each claiming one part at a time via a git-branch
 compare-and-swap protocol (no external lock service) — see [CLAUDE.md][]'s
 "parallel claim protocol" section for exactly how. The agent profile, skills,
-and secrets here are pushed to the live `openhands.tritsch.org` instance via
+and secrets here are pushed to the live `oh-aoc-solver-scala.openhands.tritsch.org`
+backend instance via
 its REST API with `scripts/apply.sh`; the daily cron automation itself lives
 in a separate repo, [oh-aoc-solver-scala-automation][], synced natively via
 OpenHands' own Git Sync — see this file's "Automation" section below for why
@@ -88,8 +89,12 @@ staleness, and crash-recovery details these diagrams gloss over.
 
 ## Prerequisites
 
-- The `openhands.tritsch.org` instance already deployed (`pulumi-openhands`),
-  with its image toolchain extended to include `git`, `gh`, a JDK, and `sbt`.
+- The `oh-aoc-solver-scala.openhands.tritsch.org` backend instance already
+  deployed (`pulumi-openhands`), with its image toolchain extended to
+  include `git`, `gh`, a JDK, and `sbt`. (The shared WebUI itself lives at
+  `openhands.tritsch.org`, a separate `webui` stack — see
+  `pulumi-openhands`'s README; this repo only ever talks to the backend's
+  own REST API, never the WebUI.)
 - An `openrouter-deepseek-v4-flash` LLM profile already saved on that
   instance (see `pulumi-openhands`'s `scripts/configure-llm.sh`).
 - `curl` and `jq` installed locally.
@@ -99,7 +104,7 @@ staleness, and crash-recovery details these diagrams gloss over.
 ## Apply
 
 ```bash
-export OPENHANDS_FQDN=openhands.tritsch.org
+export OPENHANDS_FQDN=oh-aoc-solver-scala.openhands.tritsch.org
 export OPENHANDS_API_KEY=<the instance's LOCAL_BACKEND_API_KEY>
 export GH_TOKEN=<bot PAT>
 export AOC_SESSION=<aoc session cookie>
@@ -153,7 +158,7 @@ pulumi config get allowed_cidrs
 pulumi config set --path allowed_cidrs[<next index>] "<your-ip>/32"
 AWS_PROFILE=roland pulumi preview   # should show only `~ aws:ec2:SecurityGroup openhands-alb-sg [diff: ~ingress]`
 AWS_PROFILE=roland make up
-curl -sf https://openhands.tritsch.org/health          # confirms you're through
+curl -sf https://oh-aoc-solver-scala.openhands.tritsch.org/health  # confirms you're through
 ```
 
 This only updates a security-group rule — it takes effect in seconds, no
