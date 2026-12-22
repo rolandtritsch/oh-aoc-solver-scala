@@ -10,6 +10,8 @@ oh-aoc-solver-scala/
 ├── agent-profiles/
 │   ├── aoc-solver.json        # OpenHandsAgentProfile body, applied via POST /api/agent-profiles/{name}
 │   └── aoc-solver.md          # persona prose source -- the JSON's persona field is distilled from this
+├── automations/
+│   └── aoc-solver-daily.json  # schedule/prompt/timeout, source of truth, applied via the automation API
 ├── skills/
 │   ├── aoc-workflow/          # top-level orchestration: claim -> gather/solve/submit -> integrate, then stop
 │   │   └── scripts/
@@ -30,21 +32,29 @@ oh-aoc-solver-scala/
     └── test_claim_protocol.py  # credential-free race/reclaim/integration checks against a scratch repo
 ```
 
-The daily cron automation (`aoc-solver-daily`) is deliberately **not** in
-this repo — it lives in the sibling [oh-aoc-solver-scala-automation][] repo
-and is managed via OpenHands' native Git Sync rather than `apply.sh`, since
-Git Sync expects/creates its own dedicated sync repo per backend. See that
-repo's CLAUDE.md for its `automation.yaml` layout.
+The daily cron automation (`aoc-solver-daily`) is defined in
+`automations/aoc-solver-daily.json` — the **source of truth**, plain JSON,
+PR-reviewable like `agent-profiles/`. `apply.sh` pushes it via
+`POST /api/automation/v1/preset/prompt` (create) or
+`PATCH /api/automation/v1/{id}` (update).
 
-The Git Sync *connection itself* (which repo/branch/path it points at,
-enabled, interval) is configured from here, though — `git-sync/config.json`
+Separately, `apply.sh` also configures a **Git Sync connection** pointed at
+the sibling [oh-aoc-solver-scala-automation][] repo — `git-sync/config.json`
 plus `GIT_SYNC_TOKEN` (falls back to `GH_TOKEN`) and
 `GIT_SYNC_ENCRYPTION_KEY`, pushed via
-`PUT /api/automation/v1/git-sync/config` in `scripts/apply.sh`, checked
-first via `POST /api/automation/v1/git-sync/check`. That endpoint pairing
-(confirmed via `GET /api/automation/openapi.json`, which — unlike the
-agent-server spec — is reachable without auth) is what makes the whole
-Git Sync setup scriptable instead of a one-time manual dashboard click.
+`PUT /api/automation/v1/git-sync/config`, checked first via
+`POST /api/automation/v1/git-sync/check`. That endpoint pairing (confirmed
+via `GET /api/automation/openapi.json`, which — unlike the agent-server spec
+— is reachable without auth) is what makes the whole Git Sync setup
+scriptable instead of a one-time manual dashboard click. This is **not**
+where you change the automation: every file Git Sync exports there
+(`automation.yaml`, `tarball/`) is opaque Fernet ciphertext, not editable
+YAML (confirmed in that repo's own CLAUDE.md) — it exists purely as an
+encrypted off-host backup and a way to re-import this automation into a
+rebuilt instance, not a change-management surface. Editing
+`automations/aoc-solver-daily.json` here and re-running `apply.sh` is the
+only way to actually change the automation; Git Sync then exports the
+resulting live state out to the backup repo on its own interval afterward.
 
 [oh-aoc-solver-scala-automation]: ../oh-aoc-solver-scala-automation
 
@@ -68,9 +78,10 @@ newer:
   `POST /api/automation/v1/preset/prompt` (a `CreatePromptAutomationRequest`:
   name/prompt/trigger/agent_profile_id/timeout, no tarball needed) — the
   "create once via the Canvas UI" workaround `OS.OpenHands.Config` documents
-  doesn't apply here. `apply.sh` no longer calls this itself (the automation
-  moved to Git Sync, see above) — kept as a schema note, since it's still
-  what Git Sync's own export/import round-trips against under the hood.
+  doesn't apply here. `apply.sh`'s `== Automation ==` section calls exactly
+  this (create) or `PATCH /api/automation/v1/{id}` (update), the same
+  endpoint pairing Git Sync's own export/import round-trips against under
+  the hood.
 
 Re-confirm both schemas via their respective `/openapi.json` before trusting
 this doc if the instance has been upgraded since — same warning
@@ -101,11 +112,12 @@ this doc if the instance has been upgraded since — same warning
   them here; `skills/aoc-solve/SKILL.md` just points at it. This now
   includes the `Main.scala` ordered-insertion convention that keeps
   concurrent integrations from conflicting.
-- Schedule/cadence: the automation's `trigger.schedule` (cron, currently
-  every 15 minutes), changed via the OpenHands Canvas UI or automation API
-  — not by editing [oh-aoc-solver-scala-automation][] directly, since the
-  synced `automation.yaml` there is encrypted ciphertext, not editable
-  YAML (see that repo's CLAUDE.md). Concurrency:
+- Schedule/prompt/timeout: edit `automations/aoc-solver-daily.json` (cron
+  currently every 15 minutes) and re-run `apply.sh` — not by editing
+  [oh-aoc-solver-scala-automation][] directly, since the synced
+  `automation.yaml` there is encrypted ciphertext, not editable YAML (see
+  that repo's CLAUDE.md); it only ever receives a backup copy after the
+  fact. Concurrency:
   `AUTOMATION_MAX_CONCURRENT_RUNS` on the shared instance
   (`pulumi-openhands/src/compute.py`, currently 4) — this is what actually
   bounds how many `aoc-workflow` runs can be in flight at once; the git
