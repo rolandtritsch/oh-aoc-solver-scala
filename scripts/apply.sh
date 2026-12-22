@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # "terraform apply" equivalent for this repo: pushes agent-profiles/, skills/,
-# and secrets/ to a live OpenHands instance via its REST API. Idempotent,
-# safe to re-run. Never diffs against live state -- a file deleted here is
-# NOT removed from the instance; delete it there by hand too.
+# automations/, and secrets/ to a live OpenHands instance via its REST API.
+# Idempotent, safe to re-run. Never diffs against live state -- a file
+# deleted here is NOT removed from the instance; delete it there by hand too.
 #
-# The automation definition itself is no longer pushed from here -- it's
-# managed via OpenHands' native Git Sync, synced from
-# oh-aoc-solver-scala-automation. This script does configure *that Git Sync
-# connection itself* (git-sync/config.json + the two vars below), via the
-# instance's git-sync REST API -- see that repo's README.md for the synced
-# content, and this repo's README.md's "Automation" section for the split.
+# automations/*.json is the source of truth for the automation definition
+# (schedule, prompt, timeout, agent profile), pushed here the same way as
+# agent-profiles/ -- diffable, PR-reviewable, plain JSON. This script also
+# configures the Git Sync *connection* itself (git-sync/config.json + the
+# two vars below) via the instance's git-sync REST API, but Git Sync is only
+# an encrypted off-host backup/portability mechanism for whatever this
+# script last pushed -- see oh-aoc-solver-scala-automation's README.md for
+# why its synced content is ciphertext and not itself editable, and this
+# repo's README.md's "Automation" section for the split.
 #
 # Required env vars:
 #   OPENHANDS_FQDN        e.g. oh-aoc-solver-scala.openhands.tritsch.org
@@ -90,6 +93,25 @@ else
     echo "installed/updated skill: $name"
   done
 fi
+
+echo "== Automation =="
+for f in "$REPO_ROOT"/automations/*.json; do
+  [ -e "$f" ] || { echo "(none)"; break; }
+  name="$(jq -r '.name' "$f")"
+  profile_name="$(jq -r '.agent_profile' "$f")"
+  profile_id="$(api GET "/api/agent-profiles/${profile_name}" | jq -r '.profile.id')"
+  payload="$(jq --arg pid "$profile_id" 'del(.agent_profile) + {agent_profile_id: $pid}' "$f")"
+  existing_id="$(api GET "/api/automation/v1?limit=100" | jq -r --arg n "$name" '.automations[]? | select(.name == $n) | .id // empty')"
+  if [ -z "$existing_id" ]; then
+    # CreatePromptAutomationRequest doesn't accept 'tags' (UpdateAutomationRequest does).
+    create_payload="$(echo "$payload" | jq 'del(.tags)')"
+    api POST "/api/automation/v1/preset/prompt" "$create_payload" >/dev/null
+    echo "created automation: $name"
+  else
+    api PATCH "/api/automation/v1/${existing_id}" "$payload" >/dev/null
+    echo "updated automation: $name"
+  fi
+done
 
 echo "== Git Sync =="
 GIT_SYNC_TOKEN="${GIT_SYNC_TOKEN:-${GH_TOKEN:-}}"
