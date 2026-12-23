@@ -50,43 +50,50 @@ def _cached_answer(year, day, part):
     return None
 
 
-def _discover_day_count(year):
-    """A year's day-count defaults to 25. If the highest day with any local
-    code/cache is already the default (i.e. day 25 has been touched), there
-    is nothing to discover -- short years are only an issue below 25. If
-    AOC_SESSION isn't set, this probe is skipped entirely (defaults to 25,
-    exactly like the untouched-future-day case).
-
-    Otherwise, do exactly one targeted live check for the day right after
-    the highest touched day, to see whether this year is shorter than the
-    default (e.g. 2025, which only published 12 days) without hitting the
-    network once per untouched future day.
-    """
-    highest_touched_day = 0
-    for day in range(1, DEFAULT_DAY_COUNT + 1):
-        if _code_exists(year, day, 1) or _cached_answer(year, day, 1) is not None:
-            highest_touched_day = day
-
-    session = os.environ.get("AOC_SESSION")
-    if not session or highest_touched_day >= DEFAULT_DAY_COUNT:
-        return DEFAULT_DAY_COUNT
-
-    probe_day = highest_touched_day + 1
+def _day_exists(year, day, session):
+    import fetch  # from aoc-gather/scripts
     try:
-        import fetch  # from aoc-gather/scripts
-        fetch._get(f"https://adventofcode.com/{year}/day/{probe_day}", session)
-        return DEFAULT_DAY_COUNT  # 200 -- day exists, year isn't short (at least not yet)
+        fetch._get(f"https://adventofcode.com/{year}/day/{day}", session)
+        return True
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return highest_touched_day
-        print(f"warning: day-count probe failed for {year}/{probe_day:02d}: HTTP {e.code}",
-              file=sys.stderr)
+            return False
+        raise
+
+
+def _discover_day_count(year):
+    """A year's day-count defaults to 25. If AOC_SESSION isn't set, this
+    probe is skipped entirely (defaults to 25).
+
+    Otherwise, binary search for the highest real day: check day 25 first
+    (the common case -- a full-length year -- costs just one request), and
+    only binary-search 1..24 for the boundary if that 404s. This has to
+    check the live site directly rather than inferring from local
+    code/cache progress -- a year with no code written yet (e.g. 2025, the
+    first time this ran) would otherwise look identical to an untouched
+    future day of a normal 25-day year.
+    """
+    session = os.environ.get("AOC_SESSION")
+    if not session:
         return DEFAULT_DAY_COUNT
-    except Exception as e:
-        print(f"warning: day-count probe failed for {year}/{probe_day:02d}: {e}", file=sys.stderr)
-        return DEFAULT_DAY_COUNT
-    finally:
+
+    try:
         time.sleep(1)  # be polite to adventofcode.com
+        if _day_exists(year, DEFAULT_DAY_COUNT, session):
+            return DEFAULT_DAY_COUNT  # day 25 exists -- not a short year
+
+        lo, hi = 1, DEFAULT_DAY_COUNT - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            time.sleep(1)
+            if _day_exists(year, mid, session):
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+    except Exception as e:
+        print(f"warning: day-count probe failed for {year}: {e}", file=sys.stderr)
+        return DEFAULT_DAY_COUNT
 
 
 def main():

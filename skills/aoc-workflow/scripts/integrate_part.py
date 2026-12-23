@@ -9,10 +9,13 @@ of marker commit are recognized, each written by a different claim kind
 
   submitted: <year>/<day>/<part> accepted answer=<x> source=<y>
       -- a normal part or a last-day claim; upserts state["parts"][key].
-  year_bootstrapped: <year>
+  year_bootstrapped: <year> days=<n>
       -- a year-probe-claim that found year+1 published and scaffolded it;
          the scaffold files ride on the same branch, this script doesn't
-         need to know about them -- it just marks the year "known".
+         need to know about them -- it just marks the year "known" and,
+         when <n> is below the 25-day default, records its real day-count
+         (discovered once, at bootstrap time, by probe_next_year.py) so
+         part1-sweep never attempts a day that doesn't exist.
   year_probe: <year> exists=<true|false>
       -- a year-probe-claim that recorded its result (bootstrap happens
          separately, only on exists=true); upserts state["next_year_probe"].
@@ -35,11 +38,13 @@ import time
 
 sys.path.insert(0, os.path.dirname(__file__))
 from aoc_claims import (  # noqa: E402
+    DEFAULT_DAY_COUNT,
     run,
     run_ok,
     state_key,
     upsert_next_year_probe,
     upsert_state_key,
+    upsert_year_day_count,
     upsert_year_exists,
     utcnow_iso,
 )
@@ -50,7 +55,7 @@ BACKOFF = [1, 2, 4, 8, 16, 32]
 SUBMITTED_RE = re.compile(
     r"^submitted: (\d+)/(\d{2})/(\d+) accepted answer=(\S+) source=(\S+)$"
 )
-YEAR_BOOTSTRAPPED_RE = re.compile(r"^year_bootstrapped: (\d+)$")
+YEAR_BOOTSTRAPPED_RE = re.compile(r"^year_bootstrapped: (\d+) days=(\d+)$")
 YEAR_PROBE_RE = re.compile(r"^year_probe: (\d+) exists=(true|false)$")
 
 
@@ -122,12 +127,14 @@ def main():
                 "verified_at": utcnow_iso(),
             })
     elif kind == "bootstrapped":
-        (year,) = groups
-        merge_label = f"{year}: bootstrap scaffold"
-        commit_label = f"mark {year} known"
+        year, day_count = groups
+        merge_label = f"{year}: bootstrap scaffold (days={day_count})"
+        commit_label = f"mark {year} known (days={day_count})"
 
         def upsert():
             upsert_year_exists(int(year))
+            if int(day_count) < DEFAULT_DAY_COUNT:
+                upsert_year_day_count(int(year), int(day_count))
     else:  # "probe"
         year, exists = groups
         merge_label = f"{year}: next-year probe exists={exists}"

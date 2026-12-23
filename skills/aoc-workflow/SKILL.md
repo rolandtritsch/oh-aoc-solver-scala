@@ -109,6 +109,15 @@ On the checked-out claim branch (never `main` directly):
   ```
   Report the failure clearly — it's a real bug in the solution, not
   something to paper over.
+- `aoc-gather` exits `3` (`DAY_NOT_FOUND`): this should never happen during
+  normal sweeping — a year's real day-count is discovered once, up front, at
+  bootstrap time (step 4d), specifically so `part1-sweep`/`part2-sweep`
+  never generate a candidate for a day that doesn't exist. Seeing it anyway
+  means that bootstrap-time discovery was wrong for this year. Delete the
+  claim branch (same remedy as a wrong answer, above) and report it clearly
+  as a bug in the day-count discovery, not something to retry — a later run
+  will just hit the same 404 again until the year's recorded `day_count` is
+  corrected.
 - `aoc-submit` exit `0` (accepted or matched): commit a marker — this is
   the durable breadcrumb that lets a *later* run recognize "done solving,
   just needs merging" if this run dies before step 5:
@@ -207,8 +216,11 @@ On the claimed branch:
 python3 <aoc-workflow skill directory>/scripts/probe_next_year.py --year <year>
 ```
 
-- **exit `0` (published)**: bootstrap `<year>/` from `0000/`'s template,
-  right now, on this branch:
+- **exit `0` (published)**: `probe_next_year.py` also printed a
+  `day_count=<n>` line — this is the one and only time this year's real
+  day-count is ever discovered (binary-searched against the live site, not
+  guessed). Bootstrap `<year>/` from `0000/`'s template, right now, on this
+  branch:
   1. Copy `0000/`'s structure into `<year>/`: `build.sbt`, `project/`,
      `.scalafmt.conf`, `.scalafix.conf`, the `.scalafix/` rule sources, and
      an empty `aoc<year>.util` package — adapting package names from
@@ -227,11 +239,16 @@ python3 <aoc-workflow skill directory>/scripts/probe_next_year.py --year <year>
      ```
      All must pass (an empty project with no days should trivially compile
      and format clean).
-  4. Commit the scaffold plus the `ci.yml` change, plus a marker commit:
-     `git commit --allow-empty -m "year_bootstrapped: <year>"`.
+  4. Commit the scaffold plus the `ci.yml` change, plus a marker commit
+     carrying the discovered day-count:
+     `git commit --allow-empty -m "year_bootstrapped: <year> days=<day_count>"`
+     (`<day_count>` is exactly what `probe_next_year.py` printed — always
+     include it, even when it's the normal 25, so `integrate_part.py` has a
+     single format to parse).
   5. Push the branch and continue to step 5 (integration) — processing
      resumes normally once this lands, moving on to `<year>`'s
-     `part1-sweep`.
+     `part1-sweep`, already bounded to the right number of days from the
+     very first claim.
 - **exit `1` (not published, HTTP 404)**: commit a probe-result marker
   (no bootstrap): `git commit --allow-empty -m "year_probe: <year> exists=false"`,
   push the branch, then continue to step 5 to integrate it. Once that lands:

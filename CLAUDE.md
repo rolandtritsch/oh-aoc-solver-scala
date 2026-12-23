@@ -182,7 +182,13 @@ parallel effort.
   at all. If the probe finds the year published, it bootstraps `<year + 1>/`
   from `0000/`'s template (and adds it to `.github/workflows/ci.yml`'s
   matrix — see `scala3-aoc/AGENTS.md`'s bootstrap note, which exists because
-  2019 was once missed) on the claimed branch. If not (HTTP 404), it records
+  2019 was once missed) on the claimed branch. Finding the year published is
+  also the one and only moment its real day-count is discovered:
+  `probe_next_year.py` binary-searches for the highest real day (checking
+  day 25 first — the common full-length case — in a single extra request)
+  and the bootstrap's marker commit carries the result
+  (`year_bootstrapped: <year> days=<n>`), so `part1-sweep` never has to
+  guess or react to a 404 mid-year. If not (HTTP 404), it records
   that in state, opens a GitHub issue assigned to Roland (idempotent via the
   `aoc-no-next-year` label), and pauses the automation itself
   (`PATCH /api/automation/v1/<id>` with `{"state": "INACTIVE"}` — the
@@ -203,10 +209,11 @@ parallel effort.
 - **Crash recovery**: after a successful submission, the worker commits a
   `submitted: <year>/<day>/<part> accepted answer=<value> source=<value>`
   marker on its own claim branch *before* attempting to merge. A
-  year-probe-claim branch instead carries `year_bootstrapped: <year>` (a
-  fresh year was published and scaffolded) or `year_probe: <year>
-  exists=false` (nothing published yet) — `integrate_part.py` recognizes all
-  three marker kinds and upserts the matching part of `.openhands.state`
+  year-probe-claim branch instead carries `year_bootstrapped: <year>
+  days=<n>` (a fresh year was published, scaffolded, and had its real
+  day-count discovered) or `year_probe: <year> exists=false` (nothing
+  published yet) — `integrate_part.py` recognizes all three marker kinds and
+  upserts the matching part of `.openhands.state`
   (see below). Every run's first action is scanning remote claim branches
   for an unmerged marker of any of these kinds and integrating that before
   claiming anything new — this is how a crash between "pushed" and "merged"
@@ -251,8 +258,10 @@ for a single sequential agent: never trust a cached "in progress" cursor,
 recompute from the repository (and, lazily, the live site) every time. Key
 format is `"<year>/<zero-padded day>/<part>"`.
 
-`years.<year>.day_count` is only written once a 404 proves a year is
-shorter than the default 25 (e.g. 2025) — a normal-length year never gets
+`years.<year>.day_count` is discovered exactly once, at bootstrap time
+(`probe_next_year.py`'s binary search, riding on the `year_bootstrapped:
+<year> days=<n>` marker — see above), and only written when that's below
+the default 25 (e.g. 2025, a 12-day year) — a normal-length year never gets
 an entry; `aoc_claims.py`'s `days_in_year()` defaults a missing entry to 25.
 A year also gets an (initially empty) `years.<year>` entry the moment it's
 bootstrapped, before any day-count or part is known, specifically so
