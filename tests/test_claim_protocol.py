@@ -29,6 +29,10 @@ git repo (no network, no AOC_SESSION, no GH_TOKEN needed) to verify:
       (the scaffold files land in the same merge as the `year_bootstrapped:`
       marker), and the following claim correctly moves on to the new year's
       part1-sweep.
+  9a'. Same as 9a, but the discovered year is short (`days=12` in the
+       marker): day_count is recorded from the marker alone, and the very
+       first part1-sweep claim for that year is already bounded to days
+       1-12 -- no 404-and-retry discovery needed mid-sweep.
   9b. A year-probe-claim that finds the next year not published (404)
       records that in `.openhands.state` without bootstrapping, and the
       following claim reports DONE.
@@ -431,7 +435,7 @@ def test_year_probe_claim_bootstraps_next_year():
             f.write("// scaffolded from 0000/\n")
         sh(["git", "add", "2016/build.sbt"], cwd=a)
         sh(["git", "commit", "-m", "2016: bootstrap from 0000/ template"], cwd=a)
-        sh(["git", "commit", "--allow-empty", "-m", "year_bootstrapped: 2016"], cwd=a)
+        sh(["git", "commit", "--allow-empty", "-m", "year_bootstrapped: 2016 days=25"], cwd=a)
         sh(["git", "push", "origin", "aoc/claim/2016/probe"], cwd=a)
 
         result = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
@@ -453,6 +457,54 @@ def test_year_probe_claim_bootstraps_next_year():
         out_next, _ = run_claim(a)
         check("the next claim moves on to 2016's part1-sweep",
               "kind=normal_part" in out_next and "year=2016" in out_next, out_next)
+
+
+def test_year_probe_claim_bootstraps_a_short_year():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Same shape as test_year_probe_claim_bootstraps_next_year, but the
+        # discovered year is short (12 days, like 2025) -- the marker now
+        # carries days=<n>, and the fix under test is that this alone must
+        # be enough to bound the very first part1-sweep claim to days 1-12,
+        # with no 404-and-retry convergence window needed.
+        state = _mark_year_fully_done(full_state_minus([]), 2015)
+        bare = make_origin(tmpdir, state)
+        a = make_worker(tmpdir, bare, "workerA")
+
+        out_a, _ = run_claim(a)
+        check("the only claimable candidate is the year-probe-claim for 2016",
+              "kind=year_probe_claim" in out_a and "year=2016" in out_a, out_a)
+
+        # Simulate probe_next_year.py exit 0 (published, day_count=12) + the
+        # bootstrap it triggers, all on this branch.
+        year_dir = os.path.join(a, "2016")
+        os.makedirs(year_dir, exist_ok=True)
+        with open(os.path.join(year_dir, "build.sbt"), "w") as f:
+            f.write("// scaffolded from 0000/\n")
+        sh(["git", "add", "2016/build.sbt"], cwd=a)
+        sh(["git", "commit", "-m", "2016: bootstrap from 0000/ template"], cwd=a)
+        sh(["git", "commit", "--allow-empty", "-m", "year_bootstrapped: 2016 days=12"], cwd=a)
+        sh(["git", "push", "origin", "aoc/claim/2016/probe"], cwd=a)
+
+        result = subprocess.run([sys.executable, INTEGRATE_SCRIPT,
+                                  "--branch", "aoc/claim/2016/probe"],
+                                 cwd=a, capture_output=True, text=True)
+        check("integrating the short-year bootstrap branch exits 0",
+              result.returncode == 0, result.stdout + result.stderr)
+
+        merged_state = json.loads(open(os.path.join(a, ".openhands.state")).read())
+        check("2016's day_count is recorded as 12",
+              merged_state.get("years", {}).get("2016", {}).get("day_count") == 12,
+              merged_state.get("years"))
+
+        out_next, _ = run_claim(a)
+        candidate_days = {
+            int(line.split("=", 1)[1]) for line in out_next.splitlines()
+            if line.startswith("day=")
+        }
+        check("the next claim moves on to 2016's part1-sweep",
+              "kind=normal_part" in out_next and "year=2016" in out_next, out_next)
+        check("the first part1-sweep claim for 2016 is within days 1-12",
+              candidate_days and candidate_days.issubset(set(range(1, 13))), out_next)
 
 
 def test_year_probe_claim_records_no_next_year_and_reaches_done():
@@ -576,6 +628,7 @@ def main():
     test_reclaim_rejected_when_branch_still_moving()
     test_last_day_claim_does_not_bootstrap_next_year()
     test_year_probe_claim_bootstraps_next_year()
+    test_year_probe_claim_bootstraps_a_short_year()
     test_year_probe_claim_records_no_next_year_and_reaches_done()
     test_duplicate_integration_of_same_branch_is_a_clean_noop()
     test_integration_merges_and_upserts_state()
